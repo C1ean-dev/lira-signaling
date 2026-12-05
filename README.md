@@ -146,6 +146,21 @@ preserved.
 Run `node --test test/turnCredentials.test.mjs test/server.test.mjs` to test the
 issuer with a mocked Cloudflare API and the HTTP route with no external calls.
 
+## Metered TURN credentials
+
+`GET /turn/metered-credentials` issues temporary Metered fallback TURN
+credentials for the Lira client so no static Metered credentials are bundled in
+desktop, web or Android builds.
+
+Configure `METERED_APP_NAME` and `METERED_SECRET_KEY` as secret environment
+variables on your server (and optionally `METERED_TURN_URLS` to override the
+returned relay URLs, or `METERED_API_KEY` if not using `METERED_SECRET_KEY`).
+When `METERED_SECRET_KEY` is configured, the server mints 24-hour credentials via
+Metered's REST API, caches them in memory, and pre-stages rotations 12 hours
+before expiry with a 2-minute propagation delay before switching active clients.
+Responses return `{ iceServers, expiresAt }` with `Cache-Control: no-store` and
+share the same 10-requests/minute/IP rate limit as `/turn/credentials`.
+
 ## Anonymous issue reporter (`issuesReporter`)
 
 `POST /report-issue` provides an anonymous bug reporting endpoint for Lira clients,
@@ -208,8 +223,12 @@ Run `node --test test/issueReporter.test.mjs` to test the issue reporter with mo
 | Variable | Required | Description | Default |
 | --- | --- | --- | --- |
 | `PORT` | No | HTTP and WebSocket listening port | `9000` |
-| `CLOUDFLARE_TURN_KEY_ID` | Yes (for TURN) | Cloudflare Calls TURN key ID | - |
-| `CLOUDFLARE_TURN_API_TOKEN` | Yes (for TURN) | Cloudflare Calls TURN API token | - |
+| `CLOUDFLARE_TURN_KEY_ID` | Yes (for Cloudflare TURN) | Cloudflare Calls TURN key ID | - |
+| `CLOUDFLARE_TURN_API_TOKEN` | Yes (for Cloudflare TURN) | Cloudflare Calls TURN API token | - |
+| `METERED_APP_NAME` | Yes (for Metered TURN) | Metered application subdomain (`<app>.metered.live`) | - |
+| `METERED_SECRET_KEY` | Yes (for Metered ephemeral TURN) | Metered Secret Key kept strictly on the server | - |
+| `METERED_API_KEY` | Optional | Metered API key fallback when `METERED_SECRET_KEY` is omitted | - |
+| `METERED_TURN_URLS` | Optional | Comma-separated Metered TURN URLs override | - |
 | `GITHUB_REPORT_TOKEN` | Yes (for issues) | GitHub PAT for creating issues and secret gists | - |
 | `GITHUB_REPO` | No | Target repository (`owner/repo`) for reported issues | `C1ean-dev/Lira` |
 

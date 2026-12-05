@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { ExpressPeerServer } from 'peer'
 import { WebSocketServer } from 'ws'
 import { createPublicRoomsHub } from './publicRooms.js'
-import { createTurnCredentialsHandler } from './turnCredentials.js'
+import { createMeteredTurnCredentialsHandler, createTurnCredentialsHandler } from './turnCredentials.js'
 import { createIssueReporterHandler } from './issueReporter.js'
 import { createReportAttachmentHandler } from './reportAttachments.mjs'
 import { createNativeUpdates } from './nativeUpdates.mjs'
@@ -23,7 +23,9 @@ const liraUpdates = createLiraUpdates()
 app.use('/updates/lira', liraUpdates.router)
 app.all(CATALOG_PATH, express.json({limit:'128kb'}), createP2PCatalog())
 app.get('/health', (_req,res)=>res.json({ok:true}))
+const meteredTurn = createMeteredTurnCredentialsHandler()
 app.all('/turn/credentials', createTurnCredentialsHandler())
+app.all('/turn/metered-credentials', meteredTurn)
 app.all('/report-issue', express.json({ limit: '10mb' }), createIssueReporterHandler())
 app.all('/report-issue/lira-clean', express.json({ limit: '10mb' }), createIssueReporterHandler({
   targetRepository: 'C1ean-dev/lira-clean',
@@ -76,6 +78,7 @@ server.on('disconnect', (client) => {
 httpServer.listen(Number(port), '0.0.0.0', () => {
   if (process.env.LIRA_UPDATE_CACHE_DISABLED !== '1') {
     void liraUpdates.start().catch(() => console.warn('[Lira Updates] Não foi possível iniciar o cache.'))
+    void meteredTurn.warmUp()
   }
   stopRelay=startManagedP2PRelay()
   console.log(`Servidor de Sinalizacao Lira ativo na porta ${httpServer.address().port}`)
