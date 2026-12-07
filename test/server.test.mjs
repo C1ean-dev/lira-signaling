@@ -15,6 +15,8 @@ test('serves room discovery and existing PeerJS signaling on the same port', { t
       METERED_APP_NAME: '',
       METERED_SECRET_KEY: '',
       METERED_API_KEY: '',
+      SUPABASE_URL: '',
+      SUPABASE_PUBLISHABLE_KEY: '',
       PORT: '0',
     },
     windowsHide: true,
@@ -73,6 +75,14 @@ test('serves room discovery and existing PeerJS signaling on the same port', { t
   assert.equal(meteredTurn.headers.get('cache-control'), 'no-store')
   const meteredPreflight = await fetch(`http://127.0.0.1:${port}/turn/metered-credentials`, { method: 'OPTIONS' })
   assert.equal(meteredPreflight.status, 204)
+  const accountStatus = await fetch(`http://127.0.0.1:${port}/account/status`)
+  assert.equal(accountStatus.status, 200)
+  assert.deepEqual(await accountStatus.json(), { available: false })
+  const accountPreflight = await fetch(`http://127.0.0.1:${port}/account/auth/v1/token`, { method: 'OPTIONS' })
+  assert.equal(accountPreflight.status, 204)
+  const accountToken = await fetch(`http://127.0.0.1:${port}/account/auth/v1/token`, { method: 'POST' })
+  assert.equal(accountToken.status, 503)
+  assert.equal(accountToken.headers.get('cache-control'), 'no-store')
   const response = once(discovery.socket, 'message')
   discovery.socket.send(JSON.stringify({ type: 'ANNOUNCE_ROOM', roomInfo: {
     id: 'test', code: 'TEST', name: 'Public room', hostId: 'test-peer', hostName: 'Ana', playerCount: 1, maxPlayers: 12, color: '#fff',

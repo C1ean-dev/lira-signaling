@@ -12,6 +12,7 @@ import { createP2PRelayProxy, startManagedP2PRelay } from './p2pRelay.mjs'
 import { createJoinPageRouter } from './joinPage.js'
 import { createLiraUpdates } from './liraUpdates.mjs'
 import { publicBaseUrl } from './publicHost.mjs'
+import { createAccountProxyHandler } from './accountProxy.mjs'
 
 const port = process.env.PORT || 9000
 
@@ -26,6 +27,7 @@ app.get('/health', (_req,res)=>res.json({ok:true}))
 const meteredTurn = createMeteredTurnCredentialsHandler()
 app.all('/turn/credentials', createTurnCredentialsHandler())
 app.all('/turn/metered-credentials', meteredTurn)
+app.use('/account', createAccountProxyHandler())
 app.all('/report-issue', express.json({ limit: '10mb' }), createIssueReporterHandler())
 app.all('/report-issue/lira-clean', express.json({ limit: '10mb' }), createIssueReporterHandler({
   targetRepository: 'C1ean-dev/lira-clean',
