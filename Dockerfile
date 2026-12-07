@@ -39,7 +39,7 @@ ENV NODE_ENV=production
 ENV PORT=9000
 
 COPY --from=deps /app/node_modules ./node_modules
-COPY package.json server.js publicHost.mjs joinPage.js publicRooms.js turnCredentials.js issueReporter.js reportAttachments.mjs liraUpdates.mjs nativeUpdates.mjs p2pCatalog.mjs p2pRelay.mjs ./
+COPY package.json server.js publicHost.mjs joinPage.js publicRooms.js turnCredentials.js accountProxy.mjs issueReporter.js reportAttachments.mjs liraUpdates.mjs nativeUpdates.mjs p2pCatalog.mjs p2pRelay.mjs ./
 COPY join-page ./join-page
 COPY --from=relay-builder /out/ /usr/local/bin/
 
