@@ -5,7 +5,7 @@ import { dirname } from 'node:path'
 import { publicHostname } from './publicHost.mjs'
 
 export const CATALOG_PATH = '/p2p/catalog/v1'
-const DEFAULT_URL = 'https://lira-signaling.onrender.com' + CATALOG_PATH
+const DEFAULT_URL = 'https://p01--lira--tj9yvq5j5cgs.code.run' + CATALOG_PATH
 const MAX_NODES = 128
 const MAX_SOURCES = 8
 
@@ -72,7 +72,7 @@ export function createP2PCatalog({ env = process.env, now = () => Math.floor(Dat
   const records = new Map()
   const host = publicHostname(env)
   const ownURL=env.LIRA_P2P_CATALOG_URL || (host ? `https://${host}${CATALOG_PATH}` : DEFAULT_URL)
-  const sources = new Set([sourceURL(ownURL),...(env.LIRA_P2P_FEDERATE_RENDER==='false'?[]:[DEFAULT_URL])].filter(Boolean))
+  const sources = new Set([sourceURL(ownURL)].filter(Boolean))
   const rates = new Map()
   const file = env.LIRA_P2P_CATALOG_FILE
   const prune = () => { for (const [peer,record] of records) if (!verifyAdvertisement(record,now(),allowLocal)) records.delete(peer) }
@@ -84,7 +84,7 @@ export function createP2PCatalog({ env = process.env, now = () => Math.floor(Dat
       const previous = old && verifyAdvertisement(old,now(),allowLocal)
       if ((!previous || node.issued >= previous.issued) && (old || records.size < MAX_NODES)) records.set(node.peer_id,{ payload:record.payload,signature:record.signature })
     }
-    for (const candidate of body.sources) { const url = typeof candidate === 'string' && sourceURL(candidate); if (url && sources.size < MAX_SOURCES && !(env.LIRA_P2P_FEDERATE_RENDER==='false' && ownURL!==DEFAULT_URL && url===DEFAULT_URL)) sources.add(url) }
+    for (const candidate of body.sources) { const url = typeof candidate === 'string' && sourceURL(candidate); if (url && sources.size < MAX_SOURCES) sources.add(url) }
   }
   try { if (file) { const text=readFileSync(file,'utf8'); if (text.length <= 1024*1024) { const body=JSON.parse(text); if (Array.isArray(body.nodes) && body.nodes.length<=MAX_NODES && Array.isArray(body.sources) && body.sources.length<=MAX_SOURCES) merge(body) } } } catch { /* Clients repopulate an unavailable or expired cache. */ }
   const document = () => ({ version:1,nodes:[...records.values()],sources:[...sources] })

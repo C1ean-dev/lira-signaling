@@ -12,7 +12,7 @@ function managedUpstream(env) {
   if(!port || Number(port)<1 || Number(port)>65535)throw new Error('Configure LIRA_P2P_RELAY_UPSTREAM for a non-default relay listener')
   return `ws://127.0.0.1:${port}/`
 }
-const isManagedHost = env => env.RENDER==='true' || Boolean(env.PUBLIC_BASE_URL || env.KOYEB_PUBLIC_DOMAIN || env.LIRA_P2P_RELAY_BIN)
+const isManagedHost = env => Boolean(env.PUBLIC_BASE_URL || env.KOYEB_PUBLIC_DOMAIN || env.LIRA_P2P_RELAY_BIN)
 
 // Only a fixed loopback upstream is accepted. Request parameters never choose it.
 export function createP2PRelayProxy({env=process.env,upstream,maxConnections=256} = {}) {
@@ -57,10 +57,10 @@ export function startManagedP2PRelay({env=process.env,spawnProcess=spawn}={}) {
   }
   const host=publicHostname(env)
   const advertise=env.LIRA_P2P_RELAY_ADVERTISE || (host ? `/dns4/${host}/tcp/443/tls/x-parity-ws/%2Fp2p%2Frelay` : '')
-  if(!advertise)throw new Error('LIRA_P2P_RELAY_ADVERTISE, RENDER_EXTERNAL_HOSTNAME, KOYEB_PUBLIC_DOMAIN or PUBLIC_BASE_URL is required for the managed native relay')
-  const ownCatalog=env.LIRA_P2P_CATALOG_URL || (host ? `https://${host}/p2p/catalog/v1` : 'https://lira-signaling.onrender.com/p2p/catalog/v1')
+  if(!advertise)throw new Error('LIRA_P2P_RELAY_ADVERTISE, KOYEB_PUBLIC_DOMAIN or PUBLIC_BASE_URL is required for the managed native relay')
+  const ownCatalog=env.LIRA_P2P_CATALOG_URL || (host ? `https://${host}/p2p/catalog/v1` : 'https://p01--lira--tj9yvq5j5cgs.code.run/p2p/catalog/v1')
   const args=['--data',env.LIRA_P2P_RELAY_DATA || '.lira-p2p/relay','--listen',env.LIRA_P2P_RELAY_LISTEN || DEFAULT_LISTEN,'--advertise',advertise]
-  for(const url of new Set([ownCatalog,...(env.LIRA_P2P_FEDERATE_RENDER==='false'?[]:['https://lira-signaling.onrender.com/p2p/catalog/v1'])]))args.push('--catalog-url',url)
+  args.push('--catalog-url',ownCatalog)
   let child,stopped=false,timer
   const start=()=>{
     child=spawnProcess(binary,args,{stdio:'inherit',windowsHide:true})

@@ -2,12 +2,12 @@
 
 Run `npm install` and `npm start` on Node.js 20 or newer. The server listens on
 `PORT` (9000 by default), preserving PeerJS HTTP routes and the `/peerjs`
-WebSocket endpoint. No database or additional Render service is required.
+WebSocket endpoint. No database or additional service is required.
 
 ## HTTPS space invitations
 
 `GET /join` serves the standalone invitation page, with its assets under `/join/`.
-Share links shaped as `https://lira-signaling.onrender.com/join#invite=...`.
+Share links shaped as `https://p01--lira--tj9yvq5j5cgs.code.run/join#invite=...`.
 The fragment contains the original invitation with its casing preserved; it is
 read only by the visitor's browser, without sending SDP, addresses or credentials
 to the HTTP server. No database, new secret or other service is needed.
@@ -72,7 +72,7 @@ digests when provided) is validated and published atomically. Metadata requests
 wait for the shared refresh, including the initial preparation. A failed refresh
 preserves existing metadata and returns the last valid cache with `stale: true`,
 even if its last successful check was recent. Lira clients then check GitHub
-directly, as they also do when Render is unavailable, returns invalid metadata
+directly, as they also do when this server is unavailable, returns invalid metadata
 or exceeds their 65-second timeout. Their GitHub fallback has its own 15-second
 timeout and only accepts official release installers for the platform.
 If initialization fails, the 503 response includes the failed stage and a safe
@@ -88,7 +88,7 @@ Optional configuration:
   from previous versions are cleaned up automatically on startup.
 - `PUBLIC_BASE_URL` (or `LIRA_UPDATES_BASE_URL` / `LIRA_NATIVE_UPDATES_BASE_URL`):
   optional override for the public URL prefix returned in update metadata
-  (defaults to `https://lira-signaling.onrender.com`).
+  (defaults to `https://p01--lira--tj9yvq5j5cgs.code.run`).
 - `LIRA_NATIVE_UPDATES_PROXY=1`: optional fallback to stream `lira-clean`
   installers through this server instead of redirecting with `302 Found` to
   GitHub's signed CDN URL.
@@ -104,7 +104,7 @@ restarts and failure recovery without fetching real release binaries.
 
 ## Public rooms
 
-Connect to `wss://lira-signaling.onrender.com/rooms`. The server sends
+Connect to `wss://p01--lira--tj9yvq5j5cgs.code.run/rooms`. The server sends
 `{"type":"READY","protocolVersion":1}` once the discovery connection is ready.
 All following messages are JSON:
 
@@ -129,15 +129,15 @@ is added for horizontal scaling.
 
 `GET /turn/credentials` issues temporary TURN credentials for the Lira client.
 Configure `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_API_TOKEN` as secret
-environment variables on Render and redeploy. The application is `lirasvg`.
+environment variables on the server and redeploy. The application is `lirasvg`.
 Keep the API token on the backend; it must never be bundled in a frontend or
 committed. GitHub Secrets with these names are safe storage but are not
-automatically injected into a running Render service.
+automatically injected into the running service.
 
 Each request creates credentials with a 24-hour lifetime and returns only
 `{ iceServers, expiresAt }`. Responses use `Cache-Control: no-store`; CORS permits
 the desktop, web and Android clients without cookies. Issuance is bounded to ten
-requests per minute per IP (behind Render's proxy), with a four-second upstream
+requests per minute per IP (behind the server proxy), with a four-second upstream
 timeout. Errors are generic and never include upstream bodies or API tokens.
 An unconfigured server returns 503, and upstream failures return 502, allowing
 the client to fall back to Metered. Existing PeerJS and discovery routes are
@@ -246,7 +246,7 @@ This runs all tests using Node's native test runner (`node --test`), covering:
 - Anonymous issue reporting with GitHub API & Gist integration (`test/issueReporter.test.mjs`)
 - Server integration with PeerJS, WebSockets, and HTTP routes on the same port (`test/server.test.mjs`)
 
-Deploy this version to the Render service together with the matching Lira app
+Deploy this version to the server together with the matching Lira app
 integration. The PeerJS signaling, WebSocket room discovery, TURN credentials,
 and issue reporting endpoints all run concurrently on a single port. Older app
 versions continue using PeerJS normally.
@@ -265,9 +265,8 @@ Este repositório inclui um `Dockerfile` multi-stage pronto para **Northflank** 
    - `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_...`, nunca `sb_secret_`) para habilitar a sincronização de contas em `/account/*`
    - `GITHUB_REPORT_TOKEN` (e opcionalmente `LIRA_UPDATE_PUBLISH_TOKEN`)
    - Para **compilar e ativar o relay Rust (`/p2p/relay`)** no build Docker, passe `LIRA_RELAY_SOURCE_TOKEN` (token GitHub com `Contents: Read` em `C1ean-dev/lira-clean`) **ou** `LIRA_BUILD_RELAY=1` (reaproveitando `GITHUB_REPORT_TOKEN`) como variável/build-arg. Para um deploy rápido só com Node (~15s, sem compilar Rust), deixe `LIRA_RELAY_SOURCE_TOKEN` vazio ou defina `LIRA_BUILD_RELAY=0`.
-   - Opcional: `LIRA_P2P_FEDERATE_RENDER=false` se não quiser federar com o endereço antigo da Render.
 
-### Serviço Node existente na Render
+### Serviço Node
 
 Mantenha o runtime **Node**, build `npm ci` (ou `npm install`) e start `npm start`.
 O build reutiliza os tokens existentes, nesta ordem: `LIRA_RELAY_SOURCE_TOKEN`,
@@ -275,13 +274,13 @@ O build reutiliza os tokens existentes, nesta ordem: `LIRA_RELAY_SOURCE_TOKEN`,
 selecionada precisa de **Contents: Read** no repositório privado
 `C1ean-dev/lira-clean`. Não é necessário criar outro token se o atual já tem
 essa permissão. `GITHUB_REPO` indica o repositório de issues e não é um token.
-O `postinstall` detecta `RENDER=true`, obtém uma revisão fixa do núcleo privado,
+O `postinstall` detecta `LIRA_BUILD_RELAY=true`, obtém uma revisão fixa do núcleo privado,
 instala as ferramentas de build necessárias e compila `relay/`. O servidor
 inicia esse executável automaticamente e anuncia seu endereço WSS.
 O proxy usa automaticamente a escuta local do relay (`127.0.0.1:9001` por padrão)
-na Render; `LIRA_P2P_RELAY_UPSTREAM` só é necessário para sobrescrever esse destino.
+no servidor; `LIRA_P2P_RELAY_UPSTREAM` só é necessário para sobrescrever esse destino.
 O fonte obtido e a credencial não são incluídos neste repositório público. Não use
-`--ignore-scripts` no build da Render. A primeira compilação leva mais tempo.
+`--ignore-scripts` no build do servidor. A primeira compilação leva mais tempo.
 Sem uma credencial, o catálogo funciona, mas o relay permanece desativado e isso
 é informado nos logs. Adicionar a credencial exige refazer o deploy/build.
 
@@ -304,13 +303,13 @@ cache em memória após um reinício se não houver disco persistente.
 `/p2p/relay` aceita upgrade WebSocket e encaminha os bytes ao upstream **local
 fixo** de `LIRA_P2P_RELAY_UPSTREAM`. Não escolhe destinos a partir da requisição.
 `LIRA_P2P_RELAY_BIN` inicia e supervisiona `lira-p2p-node`; preserve sua pasta de
-dados. Na Render, o host público vem de `RENDER_EXTERNAL_HOSTNAME`, TLS é
+dados. No servidor, o host público vem de `PUBLIC_BASE_URL`, TLS é
 terminado na borda e o nó anuncia o caminho seguro `/p2p/relay` e registra sua
 identidade nos catálogos. Outros provedores podem definir o endereço multiaddr
 em `LIRA_P2P_RELAY_ADVERTISE` e a URL de catálogo em `LIRA_P2P_CATALOG_URL`.
 
 O executável precisa ser compilado a partir da versão de `lira-clean` que contém
-WebSocket. `scripts/Prepare-Render-P2P.ps1` nesse projeto reúne as fontes do relay
+WebSocket. O script de preparação do P2P nesse projeto reúne as fontes do relay
 e deste serviço com um Dockerfile de múltiplos estágios. Use `/health` para o
 health check e armazenamento gravável/persistente em `/var/lib/lira`. As rotas
 PeerJS, salas, TURN, relatórios e atualizações permanecem disponíveis no mesmo

@@ -25,11 +25,11 @@ test('public upstreams are rejected and an unconfigured relay returns 503',async
   const status=await new Promise(resolve=>ws.on('unexpected-response',(_req,res)=>{res.resume();resolve(res.statusCode);ws.terminate()}));assert.equal(status,503)
 })
 
-test('Render Node forwards binary frames to its managed listener without an upstream environment variable',async t=>{
+test('managed Node forwards binary frames to its managed listener without an upstream environment variable',async t=>{
   const backend=createServer(),wss=new WebSocketServer({server:backend})
   wss.on('connection',ws=>ws.on('message',(data,binary)=>ws.send(data,{binary})))
   await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve))
-  const env={RENDER:'true',LIRA_P2P_RELAY_LISTEN:`/ip4/127.0.0.1/tcp/${backend.address().port}/ws`}
+  const env={PUBLIC_BASE_URL:'https://relay.example.com',LIRA_P2P_RELAY_LISTEN:`/ip4/127.0.0.1/tcp/${backend.address().port}/ws`}
   const proxy=createServer();proxy.on('upgrade',createP2PRelayProxy({env}))
   await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve))
   t.after(()=>{for(const ws of wss.clients)ws.terminate();backend.close();proxy.close()})
@@ -41,20 +41,19 @@ test('Render Node forwards binary frames to its managed listener without an upst
   assert.equal(binary,true);assert.deepEqual(data,payload)
   ws.close();await once(ws,'close')
 })
-test('the Render child uses a stable identity folder, native WS and the public TLS path',()=>{
+test('the managed child uses a stable identity folder, native WS and the public TLS path',()=>{
   let captured,killed
   const child=new EventEmitter();child.kill=signal=>{killed=signal}
-  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',RENDER_EXTERNAL_HOSTNAME:'relay.example.com'},spawnProcess:(file,args,options)=>{captured={file,args,options};return child}})
+  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',PUBLIC_BASE_URL:'https://relay.example.com'},spawnProcess:(file,args,options)=>{captured={file,args,options};return child}})
   assert.ok(captured.args.includes('/dns4/relay.example.com/tcp/443/tls/x-parity-ws/%2Fp2p%2Frelay'))
   assert.ok(captured.args.includes('https://relay.example.com/p2p/catalog/v1'))
-  assert.ok(captured.args.includes('https://lira-signaling.onrender.com/p2p/catalog/v1'))
   assert.equal(captured.options.windowsHide,true);stop();assert.equal(killed,'SIGTERM')
 })
 
 test('Node stores its relay identity in a writable service folder by default',()=>{
   let captured
   const child=new EventEmitter();child.kill=()=>{}
-  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',RENDER_EXTERNAL_HOSTNAME:'relay.example.com'},spawnProcess:(_file,args)=>{captured=args;return child}})
+  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',PUBLIC_BASE_URL:'https://relay.example.com'},spawnProcess:(_file,args)=>{captured=args;return child}})
   assert.equal(captured[captured.indexOf('--data')+1],'.lira-p2p/relay')
   stop()
 })
@@ -62,7 +61,7 @@ test('Node stores its relay identity in a writable service folder by default',()
 test('an explicit persistent identity directory survives Node and Docker configurations',()=>{
   let captured
   const child=new EventEmitter();child.kill=()=>{}
-  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',LIRA_P2P_RELAY_DATA:'/data/relay',RENDER_EXTERNAL_HOSTNAME:'relay.example.com'},spawnProcess:(_file,args)=>{captured=args;return child}})
+  const stop=startManagedP2PRelay({env:{LIRA_P2P_RELAY_BIN:'/app/lira-p2p-node',LIRA_P2P_RELAY_DATA:'/data/relay',PUBLIC_BASE_URL:'https://relay.example.com'},spawnProcess:(_file,args)=>{captured=args;return child}})
   assert.equal(captured[captured.indexOf('--data')+1],'/data/relay')
   stop()
 })
@@ -86,11 +85,11 @@ test('Koyeb public domain configures relay proxy, advertise multiaddr and catalo
   let captured
   const child=new EventEmitter();child.kill=()=>{}
   const stop=startManagedP2PRelay({
-    env:{LIRA_P2P_RELAY_BIN:'/usr/local/bin/lira-p2p-node',KOYEB_PUBLIC_DOMAIN:'lira-signaling-org.koyeb.app',LIRA_P2P_FEDERATE_RENDER:'false'},
+    env:{LIRA_P2P_RELAY_BIN:'/usr/local/bin/lira-p2p-node',KOYEB_PUBLIC_DOMAIN:'lira-signaling-org.koyeb.app'},
     spawnProcess:(_file,args)=>{captured=args;return child},
   })
   assert.ok(captured.includes('/dns4/lira-signaling-org.koyeb.app/tcp/443/tls/x-parity-ws/%2Fp2p%2Frelay'))
   assert.ok(captured.includes('https://lira-signaling-org.koyeb.app/p2p/catalog/v1'))
-  assert.equal(captured.includes('https://lira-signaling.onrender.com/p2p/catalog/v1'),false)
+  assert.equal(captured.filter(arg=>arg.endsWith('/p2p/catalog/v1')).length,1)
   stop()
 })
