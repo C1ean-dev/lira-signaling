@@ -33,9 +33,9 @@ export function createLiraUpdates({ env = process.env, fetch: fetcher = globalTh
   let loading, pending, timer
   let phase = 'idle'
   let lastFailure = null
-  const headers = () => {
+  const headers = (withToken = true) => {
     const value = { 'User-Agent': 'Lira-Update-Cache', Accept: 'application/vnd.github+json' }
-    const token = env.GITHUB_RELEASES_TOKEN || env.GITHUB_TOKEN || env.GITHUB_REPORT_TOKEN
+    const token = withToken && (env.GITHUB_RELEASES_TOKEN || env.GITHUB_TOKEN || env.GITHUB_REPORT_TOKEN)
     if (token) value.Authorization = `Bearer ${token}`
     return value
   }
@@ -90,7 +90,10 @@ export function createLiraUpdates({ env = process.env, fetch: fetcher = globalTh
     return loading
   }
   async function metadata() {
-    const response = await fetcher(`${API}/releases/latest`, { headers: headers(), redirect: 'error', signal: AbortSignal.timeout(15000) })
+    let response = await fetcher(`${API}/releases/latest`, { headers: headers(), redirect: 'error', signal: AbortSignal.timeout(15000) })
+    // An expired/revoked env token must not break the cache: the repo is
+    // public, so retry once without credentials on 401.
+    if (response.status === 401) response = await fetcher(`${API}/releases/latest`, { headers: headers(false), redirect: 'error', signal: AbortSignal.timeout(15000) })
     if (!response.ok) throw Object.assign(new Error('release unavailable'), { code: `GITHUB_HTTP_${response.status}` })
     const chunks = []; let bytes = 0
     for await (const chunk of response.body) {
