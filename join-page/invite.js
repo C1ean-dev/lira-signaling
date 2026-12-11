@@ -4,6 +4,7 @@ const MAX_LENGTH = 30000
 const ROOM = /^[A-Z0-9][A-Z0-9_-]{0,99}$/
 const invalid = () => new Error('O convite está incompleto ou inválido. Peça um novo link a quem convidou você.')
 const expired = () => new Error('Este convite expirou. Peça um novo link a quem convidou você.')
+const shortLinkExpired = () => new Error('Este link curto expirou ou a sala fechou. Peça um novo link a quem convidou você.')
 
 function decode(value) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw invalid()
@@ -28,6 +29,8 @@ function directOffer(offer, room, now) {
 export function readInvitation(hash, now = Date.now()) {
   if (hash.length > MAX_LENGTH) throw invalid()
   const params = new URLSearchParams(hash.replace(/^#/, ''))
+  // Short links (/r/<code>) that no longer resolve redirect here.
+  if ([...params.keys()].length === 1 && params.get('expired') === '1') throw shortLinkExpired()
   const invite = params.get('invite')
   if (!invite || params.getAll('invite').length !== 1 || [...params.keys()].some(key => key !== 'invite')) throw invalid()
   if (`lira://join?invite=${encodeURIComponent(invite)}`.length > MAX_LENGTH) throw invalid()

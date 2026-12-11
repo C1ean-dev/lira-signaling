@@ -54,6 +54,8 @@ test('direct-only invitations expire and plain room codes remain available after
   assert.equal(readInvitation(fragment(invite), now), invite)
   assert.throws(() => readInvitation(fragment(invite), now + 600001), /expirou/)
   assert.equal(readInvitation('#invite=ROOM-42', now + 600001), 'ROOM-42')
+  assert.throws(() => readInvitation('#expired=1', now),
+    /Este link curto expirou ou a sala fechou\. Peça um novo link a quem convidou você\./)
   const lan = encode('LIRA-LAN:', { room: 'ROOM', host: '[2001:db8::20]', port: 9000 })
   assert.equal(readInvitation(fragment(lan), now), lan)
   const direct = encode('LIRA-DIRECT:', offer(now))

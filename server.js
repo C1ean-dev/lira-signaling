@@ -2,7 +2,7 @@ import express from 'express'
 import { createServer } from 'node:http'
 import { ExpressPeerServer } from 'peer'
 import { WebSocketServer } from 'ws'
-import { createPublicRoomsHub } from './publicRooms.js'
+import { createPublicRoomsHub, createRoomShortLinkHandler } from './publicRooms.js'
 import { createMeteredTurnCredentialsHandler, createTurnCredentialsHandler } from './turnCredentials.js'
 import { createIssueReporterHandler } from './issueReporter.js'
 import { createReportAttachmentHandler } from './reportAttachments.mjs'
@@ -38,6 +38,11 @@ const nativeUpdates = createNativeUpdates()
 app.get('/updates/lira-clean/latest', nativeUpdates.latest)
 app.get('/updates/lira-clean/assets/:assetId', nativeUpdates.asset)
 const httpServer = createServer(app)
+// The rooms hub is created before the PeerJS mount so the short-link route
+// is registered ahead of app.use('/', server) and is never captured by it.
+const roomsSocketServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 })
+const rooms = createPublicRoomsHub(roomsSocketServer)
+app.get('/r/:shortCode', createRoomShortLinkHandler(rooms))
 const relayUpgrade=createP2PRelayProxy()
 let stopRelay=()=>{}
 let signalingSocketServer
@@ -54,8 +59,6 @@ const server = ExpressPeerServer(httpServer, {
 })
 app.use('/', server)
 
-const roomsSocketServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 })
-const rooms = createPublicRoomsHub(roomsSocketServer)
 httpServer.on('upgrade', (request, socket, head) => {
   let path
   try { path = new URL(request.url, 'http://localhost').pathname } catch { socket.destroy(); return }

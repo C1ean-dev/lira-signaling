@@ -1,5 +1,19 @@
+import { createHash } from 'node:crypto'
+
 const MAX_MESSAGE_BYTES = 16 * 1024
 const ROOM_TTL_MS = 20000
+
+// Short public-room links (/r/<code>) are derived deterministically from the
+// room code, so the host can build the link without registering anything and
+// the relay only resolves it while the signed announcement is still active.
+export const ROOM_SHORT_CODE_PATTERN = /^[A-Za-z0-9_-]{10}$/
+
+export function roomShortCode(code) {
+  return createHash('sha256')
+    .update(`lira:room-short-link:v1:${String(code).toUpperCase()}`)
+    .digest('base64url')
+    .slice(0, 10)
+}
 
 // The client signs its room announcement (type, timestamp and the room
 // metadata below) and guests derive the host key fingerprint from that
@@ -129,5 +143,41 @@ export function createPublicRoomsHub(wss, { now = Date.now, pruneIntervalMs = 50
   })
   const timer = pruneIntervalMs > 0 ? setInterval(prune, pruneIntervalMs) : null
   timer?.unref()
-  return { prune, close() { if (timer) clearInterval(timer); rooms.clear(); clients.clear() } }
+  // Resolve a short link code to an active room. Only signed announcements
+  // count: without the host signature the guest cannot derive the host key
+  // fingerprint, so the room would not be joinable anyway.
+  const resolveShortCode = shortCode => {
+    if (typeof shortCode !== 'string' || !ROOM_SHORT_CODE_PATTERN.test(shortCode)) return null
+    prune()
+    const matches = [...rooms.values()]
+      .filter(entry => entry.announcement.signature && roomShortCode(entry.room.code) === shortCode)
+    if (!matches.length) return null
+    if (matches.length > 1) return 'collision'
+    return { code: matches[0].room.code }
+  }
+  return { prune, resolveShortCode, close() { if (timer) clearInterval(timer); rooms.clear(); clients.clear() } }
+}
+
+// GET /r/:shortCode — redirect browsers to the join page with the room code
+// as the invitation; ?format=json answers the code for the app to resolve a
+// pasted short link. Unknown/expired codes land on /join#expired=1.
+export function createRoomShortLinkHandler(hub) {
+  return (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    const shortCode = req.params?.shortCode ?? req.params?.curto
+    const asJson = req.query?.format === 'json'
+    if (typeof shortCode !== 'string' || !ROOM_SHORT_CODE_PATTERN.test(shortCode)) {
+      return res.status(404).json({ error: 'Link curto inválido.' })
+    }
+    const resolved = hub.resolveShortCode(shortCode)
+    if (resolved === 'collision') {
+      return res.status(409).json({ error: 'Este link curto é ambíguo no momento. Peça um novo link a quem convidou você.' })
+    }
+    if (!resolved) {
+      if (asJson) return res.status(404).json({ error: 'Link curto não encontrado ou expirado.' })
+      return res.redirect(302, '/join#expired=1')
+    }
+    if (asJson) return res.status(200).json({ code: resolved.code })
+    return res.redirect(302, `/join#invite=${encodeURIComponent(resolved.code)}`)
+  }
 }

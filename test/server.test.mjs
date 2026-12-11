@@ -88,4 +88,23 @@ test('serves room discovery and existing PeerJS signaling on the same port', { t
     id: 'test', code: 'TEST', name: 'Public room', hostId: 'test-peer', hostName: 'Ana', playerCount: 1, maxPlayers: 12, color: '#fff',
   } }))
   assert.equal(JSON.parse(String((await response)[0])).type, 'ANNOUNCE_ROOM')
+  // Short public-room links resolve only signed announcements and must not
+  // be captured by the PeerJS mount at '/'.
+  const shortMissing = await fetch(`http://127.0.0.1:${port}/r/ZJIgUqGI-W?format=json`)
+  assert.equal(shortMissing.status, 404, 'unsigned room must not resolve')
+  const heartbeat = once(discovery.socket, 'message')
+  discovery.socket.send(JSON.stringify({ type: 'HEARTBEAT', timestamp: Date.now(),
+    signature: { publicKey: 'pubkey', value: 'sigvalue' },
+    roomInfo: { id: 'test', code: 'TEST', name: 'Public room', hostId: 'test-peer', hostName: 'Ana', playerCount: 1, maxPlayers: 12, color: '#fff' } }))
+  assert.equal(JSON.parse(String((await heartbeat)[0])).type, 'HEARTBEAT')
+  const shortJson = await fetch(`http://127.0.0.1:${port}/r/ZJIgUqGI-W?format=json`)
+  assert.equal(shortJson.status, 200)
+  assert.equal(shortJson.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await shortJson.json(), { code: 'TEST' })
+  const shortRedirect = await fetch(`http://127.0.0.1:${port}/r/ZJIgUqGI-W`, { redirect: 'manual' })
+  assert.equal(shortRedirect.status, 302)
+  assert.equal(shortRedirect.headers.get('location'), '/join#invite=TEST')
+  const shortExpired = await fetch(`http://127.0.0.1:${port}/r/AAAAAAAAAA`, { redirect: 'manual' })
+  assert.equal(shortExpired.status, 302)
+  assert.equal(shortExpired.headers.get('location'), '/join#expired=1')
 })
