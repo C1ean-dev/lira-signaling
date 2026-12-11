@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { createPublicRoomsHub } from '../publicRooms.js'
+import { createPublicRoomsHub, roomShortCode } from '../publicRooms.js'
 
 class Socket extends EventEmitter {
   readyState = 1
@@ -202,4 +202,37 @@ test('forwards the signed unregister from the room owner', t => {
   viewer.messages.length = 0
   viewer.receive({ type: 'QUERY_ROOMS' })
   assert.deepEqual(viewer.messages, [])
+})
+
+test('short code follows the shared contract formula', () => {
+  // First 10 chars of base64url(SHA-256("lira:room-short-link:v1:" + CODE)).
+  assert.equal(roomShortCode('TEST'), 'ZJIgUqGI-W')
+  assert.equal(roomShortCode('ROOM-C3093A74-0C45-44F5-813F-55ACCF41BACA'), 'YG1dJdSvQA')
+  assert.equal(roomShortCode('test'), roomShortCode('TEST'))
+})
+
+test('resolves the short code of an active signed room only', t => {
+  const { hub, connect, advance } = fixture(t)
+  const host = connect()
+  assert.equal(hub.resolveShortCode('ZJIgUqGI-W'), null)
+  // Unsigned announcements are listed in the Hub but not joinable, so the
+  // short link must not resolve them either.
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: room, timestamp: 100000 })
+  assert.equal(hub.resolveShortCode('ZJIgUqGI-W'), null)
+  host.receive({ type: 'HEARTBEAT', roomInfo: signedRoom, timestamp: 100500, signature: fakeSignature })
+  assert.deepEqual(hub.resolveShortCode('ZJIgUqGI-W'), { code: 'TEST' })
+  advance(20001)
+  assert.equal(hub.resolveShortCode('ZJIgUqGI-W'), null, 'expired rooms do not resolve')
+})
+
+test('closed rooms and malformed short codes do not resolve', t => {
+  const { hub, connect } = fixture(t)
+  const host = connect()
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, timestamp: 100500, signature: fakeSignature })
+  assert.deepEqual(hub.resolveShortCode(roomShortCode('TEST')), { code: 'TEST' })
+  host.receive({ type: 'UNREGISTER_ROOM', roomId: 'TEST', timestamp: 101000, signature: fakeSignature })
+  assert.equal(hub.resolveShortCode('ZJIgUqGI-W'), null)
+  for (const bad of ['', 'curto', 'ZJIgUqGI-WX', 'ZJIgUqGI*W', null, undefined, 42]) {
+    assert.equal(hub.resolveShortCode(bad), null)
+  }
 })

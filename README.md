@@ -26,6 +26,16 @@ app must include support for the `lira://` protocol and compressed invitations.
 This endpoint does not register peers or rooms and does not alter the existing
 PeerJS, `/rooms`, `/turn/credentials`, reporting, native updates or P2P routes.
 Tests: `node --test test/joinPage.test.mjs test/server.test.mjs`.
+
+Public rooms also have a short link: `GET /r/<code>` redirects to
+`/join#invite=<ROOMCODE>`, where `<code>` is the first 10 characters of
+`base64url(SHA-256("lira:room-short-link:v1:" + ROOMCODE))` (room code in
+uppercase), so hosts build the link locally without registering anything.
+It only resolves while the room's signed Hub announcement is active;
+unknown or expired codes redirect to `/join#expired=1`. With
+`?format=json` it answers `{"code":"<ROOMCODE>"}` (404 when not found, 409
+on a prefix collision between active rooms) for the app to resolve a pasted
+short link. Responses carry `Cache-Control: no-store`.
 Browser checks after installing the development dependencies and a Playwright
 Chromium browser: `npm run test:join:browser`.
 
