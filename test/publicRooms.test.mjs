@@ -34,7 +34,7 @@ test('new clients receive protocol readiness and can query hosted rooms', t => {
   assert.equal(viewer.messages[0].roomInfo.code, 'TEST')
 })
 
-test('keeps only whitelisted small metadata and ignores client heartbeat timestamps', t => {
+test('keeps only whitelisted small metadata and expires by server receipt time', t => {
   const { connect, advance, hub } = fixture(t)
   const host = connect()
   const viewer = connect()
@@ -42,7 +42,9 @@ test('keeps only whitelisted small metadata and ignores client heartbeat timesta
   const metadata = viewer.messages.at(-1).roomInfo
   assert.equal(metadata.hostAvatar, undefined)
   assert.equal(metadata.unexpected, undefined)
-  assert.equal(metadata.lastHeartbeat, 100000)
+  // Signed fields are forwarded verbatim; a forged far-future heartbeat
+  // cannot keep the room alive past the server-side TTL.
+  assert.equal(metadata.lastHeartbeat, Number.MAX_SAFE_INTEGER)
   advance(20001)
   hub.prune()
   assert.equal(viewer.messages.at(-1).type, 'UNREGISTER_ROOM')
@@ -116,4 +118,88 @@ test('handles invalid JSON and invalid room metadata without breaking future mes
   assert.deepEqual(viewer.messages, [])
   host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: room })
   assert.equal(viewer.messages.at(-1).roomInfo.code, 'TEST')
+})
+
+const signedRoom = {
+  ...room, description: '', hostColor: '#123456', zonesCount: 2, isOfficial: false,
+  announcementId: 'ann-1', createdAt: 99000, lastHeartbeat: 100500,
+}
+const fakeSignature = { publicKey: 'pubkey', value: 'sigvalue', avatarHash: 'a'.repeat(64) }
+
+test('forwards signed announcements verbatim in broadcast and query replay', t => {
+  const { connect, advance } = fixture(t)
+  const host = connect()
+  const viewer = connect()
+  const announcement = { type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, timestamp: 100500, signature: fakeSignature }
+  host.receive(announcement)
+  assert.deepEqual(viewer.messages.at(-1), announcement)
+  advance(4000)
+  const heartbeat = { type: 'HEARTBEAT', roomInfo: { ...signedRoom, playerCount: 3, lastHeartbeat: 104500 }, timestamp: 104500, signature: fakeSignature }
+  host.receive(heartbeat)
+  assert.deepEqual(viewer.messages.at(-1), heartbeat)
+  viewer.messages.length = 0
+  viewer.receive({ type: 'QUERY_ROOMS' })
+  assert.deepEqual(viewer.messages, [heartbeat])
+})
+
+test('relayed announcement still verifies against the host signature', async t => {
+  const { connect } = fixture(t)
+  const host = connect()
+  const viewer = connect()
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  const b64url = bytes => Buffer.from(bytes).toString('base64url')
+  const publicKey = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)))
+  // Same signed bytes the Lira client builds in publicRoomMetadata.ts.
+  const signedBytes = event => new TextEncoder().encode(JSON.stringify([
+    'lira:room-announcement:v1', event.type, event.timestamp, event.roomId ?? null,
+    event.roomInfo ? {
+      id: event.roomInfo.id, code: event.roomInfo.code, name: event.roomInfo.name,
+      description: event.roomInfo.description, hostId: event.roomInfo.hostId,
+      hostName: event.roomInfo.hostName, hostColor: event.roomInfo.hostColor,
+      playerCount: event.roomInfo.playerCount, maxPlayers: event.roomInfo.maxPlayers,
+      color: event.roomInfo.color, createdAt: event.roomInfo.createdAt,
+      lastHeartbeat: event.roomInfo.lastHeartbeat, zonesCount: event.roomInfo.zonesCount,
+      isOfficial: event.roomInfo.isOfficial, announcementId: event.roomInfo.announcementId,
+    } : null,
+    event.signature?.avatarHash ?? null,
+  ]))
+  const announcement = { type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, timestamp: 100500 }
+  const value = b64url(new Uint8Array(await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey,
+    signedBytes({ ...announcement, signature: fakeSignature }))))
+  host.receive({ ...announcement, signature: { publicKey, value, avatarHash: fakeSignature.avatarHash } })
+  const relayed = viewer.messages.at(-1)
+  assert.equal(relayed.signature.publicKey, publicKey)
+  const imported = await crypto.subtle.importKey(
+    'raw', Buffer.from(relayed.signature.publicKey, 'base64url'),
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify'])
+  assert.equal(await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' }, imported,
+    Buffer.from(relayed.signature.value, 'base64url'), signedBytes(relayed)), true)
+})
+
+test('rejects malformed signatures instead of listing an unjoinable room', t => {
+  const { connect } = fixture(t)
+  const host = connect()
+  const viewer = connect()
+  for (const signature of [{}, { publicKey: 'x' }, { publicKey: 'x', value: 42 }, 'sig', { publicKey: 'x'.repeat(600), value: 'y' }]) {
+    host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, timestamp: 100500, signature })
+  }
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, signature: fakeSignature })
+  viewer.messages.length = 0
+  viewer.receive({ type: 'QUERY_ROOMS' })
+  assert.deepEqual(viewer.messages, [])
+})
+
+test('forwards the signed unregister from the room owner', t => {
+  const { connect } = fixture(t)
+  const host = connect()
+  const viewer = connect()
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: signedRoom, timestamp: 100500, signature: fakeSignature })
+  const unregister = { type: 'UNREGISTER_ROOM', roomId: 'TEST', timestamp: 101000, signature: fakeSignature }
+  host.receive(unregister)
+  assert.deepEqual(viewer.messages.at(-1), unregister)
+  viewer.messages.length = 0
+  viewer.receive({ type: 'QUERY_ROOMS' })
+  assert.deepEqual(viewer.messages, [])
 })
