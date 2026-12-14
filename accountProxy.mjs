@@ -5,6 +5,8 @@ const MAX_RATE_ENTRIES = 10_000
 const UPSTREAM_TIMEOUT_MS = 15_000
 const AUTH_BODY_LIMIT = 32 * 1024
 const RPC_BODY_LIMIT = 10 * 1024 * 1024
+// RPCs do mercado de cartas só carregam id/preço/nome: corpo pequeno.
+const MARKET_RPC_BODY_LIMIT = 32 * 1024
 
 const ROUTES = new Map([
   ['/auth/v1/signup', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: false }],
@@ -15,6 +17,14 @@ const ROUTES = new Map([
   ['/auth/v1/logout', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: true }],
   ['/rest/v1/lira_account_items', { methods: ['GET'], bucket: 'rest', maxBodyBytes: 0, requireJwt: true }],
   ['/rest/v1/rpc/lira_write_account_item', { methods: ['POST'], bucket: 'rest', maxBodyBytes: RPC_BODY_LIMIT, requireJwt: true }],
+  // Mercado de cartas Pokémon: leitura da vitrine e RPCs de
+  // publicar/cancelar/comprar/devolver expirados. Escrita direta na
+  // tabela continua bloqueada (só GET); quem escreve é a RPC no banco.
+  ['/rest/v1/lira_market_listings', { methods: ['GET'], bucket: 'rest', maxBodyBytes: 0, requireJwt: true }],
+  ['/rest/v1/rpc/lira_market_publish', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
+  ['/rest/v1/rpc/lira_market_cancel', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
+  ['/rest/v1/rpc/lira_market_buy', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
+  ['/rest/v1/rpc/lira_market_claim_expired', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
 ])
 
 const FORWARDED_REQUEST_HEADERS = [
