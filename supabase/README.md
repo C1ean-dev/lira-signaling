@@ -13,6 +13,14 @@ As migrations são aplicadas manualmente pelo dono do projeto Supabase, uma
   `migrations/` e rodar; ou
 - **CLI**: `supabase db push` a partir deste repositório.
 
+## Conta e sincronização
+
+`migrations/20261207120932_account_sync.sql` cria a tabela
+`lira_account_items` e a RPC `lira_write_account_item`, base do sync de
+conta (perfil, Digimon, amigos, coleção de cartas etc.). Ela já está
+aplicada em produção há tempos e veio do repositório do Lira só como
+registro — não precisa rodar de novo.
+
 ## Mercado de cartas Pokémon
 
 `migrations/20261214210000_pokemon_market.sql` cria a tabela
