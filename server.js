@@ -17,7 +17,7 @@ import { createAccountProxyHandler } from './accountProxy.mjs'
 const port = process.env.PORT || 9000
 
 const app = express()
-// Render terminates TLS and supplies the client address through one proxy.
+// The hosting platform terminates TLS and supplies the client address through one proxy.
 app.set('trust proxy', 1)
 app.use('/join', createJoinPageRouter())
 const liraUpdates = createLiraUpdates()

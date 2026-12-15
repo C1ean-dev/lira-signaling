@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Keep the application's private Rust source out of this public repository.
-# The read-only token belongs in Render's environment, never in this repository.
+# The read-only token belongs in the server environment, never in this repository.
 relay_source_token="${LIRA_RELAY_SOURCE_TOKEN:-${GITHUB_RELEASES_TOKEN:-${GITHUB_REPORT_TOKEN:-${GITHUB_TOKEN:-}}}}"
 if [ -z "$relay_source_token" ]; then
   echo 'Configure um token GitHub com Contents: Read para C1ean-dev/lira-clean.' >&2

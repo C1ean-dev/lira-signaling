@@ -101,7 +101,7 @@ test('caches release metadata only and redirects asset requests to official GitH
   assert.equal((await fs.readdir(f.directory)).some(file => file.endsWith('.bin')), false, 'legacy cached binaries are cleaned up')
   const info = await (await fetch(f.origin + '/latest')).json()
   assert.equal(info.tag_name, 'v1.0.1')
-  assert.equal(info.assets[0].browser_download_url, 'https://lira-signaling.onrender.com/updates/lira/assets/10')
+  assert.equal(info.assets[0].browser_download_url, 'https://p01--lira--tj9yvq5j5cgs.code.run/updates/lira/assets/10')
   assert.equal(info.assets[0].digest, f.latest.assets[0].digest)
   assert.equal(JSON.stringify(info).includes('test-secret'), false)
   assert.equal(JSON.stringify(info).includes(f.directory), false)

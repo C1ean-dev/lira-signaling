@@ -57,12 +57,12 @@ test('rate and node limits bound the public cache',()=>{
   for(let i=0;i<120;i++)assert.equal(call().statusCode,200)
   assert.equal(call().statusCode,429)
 })
-test('an independent source can omit Render and cannot be forced to federate through registrations',async t=>{
-  const url=await serverFor(t,{env:{RENDER_EXTERNAL_HOSTNAME:'independent.example.com',LIRA_P2P_FEDERATE_RENDER:'false'}})
-  const response=await post(url,{version:1,nodes:[],sources:['https://lira-signaling.onrender.com/p2p/catalog/v1']})
+test('an independent source lists only itself by default',async t=>{
+  const url=await serverFor(t,{env:{PUBLIC_BASE_URL:'https://independent.example.com'}})
+  const response=await post(url,{version:1,nodes:[],sources:[]})
   assert.deepEqual((await response.json()).sources,['https://independent.example.com/p2p/catalog/v1'])
 })
 test('Koyeb public domain is used as the catalog own source URL automatically',async t=>{
-  const url=await serverFor(t,{env:{KOYEB_PUBLIC_DOMAIN:'lira-signaling-org.koyeb.app',LIRA_P2P_FEDERATE_RENDER:'false'}})
+  const url=await serverFor(t,{env:{KOYEB_PUBLIC_DOMAIN:'lira-signaling-org.koyeb.app'}})
   assert.deepEqual((await (await fetch(url)).json()).sources,['https://lira-signaling-org.koyeb.app/p2p/catalog/v1'])
 })

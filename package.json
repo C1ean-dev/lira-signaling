@@ -5,7 +5,7 @@
   "engines": { "node": ">=20" },
   "main": "server.js",
   "scripts": {
-    "postinstall": "node scripts/render-build.mjs",
+    "postinstall": "node scripts/build-on-server.mjs",
     "start": "node server.js",
     "test": "node --test",
     "test:join:browser": "node scripts/join-page.browser.mjs"

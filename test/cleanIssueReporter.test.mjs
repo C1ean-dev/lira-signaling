@@ -36,7 +36,7 @@ test('native reports publish clickable original files and embed screenshots', as
   const calls = []
   const handler = createIssueReporterHandler({
     env: { GITHUB_REPORT_TOKEN: 'test-token' }, targetRepository: 'C1ean-dev/lira-clean',
-    attachmentBaseUrl: 'https://lira-signaling.onrender.com/report-issue/lira-clean/attachments',
+    attachmentBaseUrl: 'https://p01--lira--tj9yvq5j5cgs.code.run/report-issue/lira-clean/attachments',
     fetch: async (url, options) => {
       calls.push({ url, options })
       return { ok: true, json: async () => ({ html_url: url.endsWith('/gists') ? 'https://gist.github.com/test/abcdef1234' : 'https://github.com/C1ean-dev/lira-clean/issues/1', number: 1 }) }
@@ -51,7 +51,7 @@ test('native reports publish clickable original files and embed screenshots', as
     ],
   } }, response)
   const issue = JSON.parse(calls[1].options.body)
-  assert.match(issue.body, /!\[image\.png\]\(https:\/\/lira-signaling.onrender.com\/report-issue\/lira-clean\/attachments\/abcdef1234\/0\)/)
+  assert.match(issue.body, /!\[image\.png\]\(https:\/\/p01--lira--tj9yvq5j5cgs.code.run\/report-issue\/lira-clean\/attachments\/abcdef1234\/0\)/)
   assert.match(issue.body, /Baixar image\.png/)
   assert.equal(response.body.attachments[0].name, 'image.png')
   assert.equal(response.body.attachments[0].size, data.length)
