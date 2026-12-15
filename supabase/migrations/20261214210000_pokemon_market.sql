@@ -10,8 +10,13 @@
 --
 -- Erros de negócio usam errcode P0001 com mensagem estável
 -- (market_*) para o cliente traduzir.
+--
+-- Idempotente: pode ser reaplicada sem erro e sem apagar dados
+-- (create ... if not exists, drop policy if exists antes de recriar,
+-- create or replace function). Se uma aplicação parcial antiga deixou
+-- a tabela sem alguma coluna/PK/FK, os guardas abaixo completam.
 
-create table public.lira_market_listings (
+create table if not exists public.lira_market_listings (
   id uuid primary key default gen_random_uuid(),
   seller_id uuid not null references auth.users(id) on delete cascade,
   seller_name text not null check (length(seller_name) between 1 and 40),
@@ -33,9 +38,65 @@ create table public.lira_market_listings (
   first_obtained_at bigint not null default 0
 );
 
-create index lira_market_listings_vitrine_idx
+-- Convergência para aplicação parcial antiga: completa o que faltar.
+-- Colunas obrigatórias sem default natural entram com default que a
+-- própria check rejeita, só para preencher linhas existentes; inserts
+-- novos continuam tendo que informar o valor válido.
+alter table public.lira_market_listings
+  add column if not exists id uuid default gen_random_uuid(),
+  add column if not exists seller_id uuid,
+  add column if not exists seller_name text default '',
+  add column if not exists card_id text default '',
+  add column if not exists set_id text default '',
+  add column if not exists card_name text default '',
+  add column if not exists rarity text default '',
+  add column if not exists rank text default '',
+  add column if not exists local_id text default '',
+  add column if not exists image text,
+  add column if not exists price int default 0,
+  add column if not exists status text default 'active',
+  add column if not exists buyer_id uuid,
+  add column if not exists created_at timestamptz default now(),
+  add column if not exists expires_at timestamptz default (now() + interval '7 days'),
+  add column if not exists sold_at timestamptz,
+  add column if not exists first_obtained_at bigint default 0;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.lira_market_listings'::regclass and contype = 'p'
+  ) then
+    alter table public.lira_market_listings add primary key (id);
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.lira_market_listings'::regclass and contype = 'f'
+      and conkey = array[
+        (select attnum from pg_attribute
+         where attrelid = 'public.lira_market_listings'::regclass
+           and attname = 'seller_id')
+      ]::smallint[]
+  ) then
+    alter table public.lira_market_listings
+      add foreign key (seller_id) references auth.users(id) on delete cascade;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.lira_market_listings'::regclass and contype = 'f'
+      and conkey = array[
+        (select attnum from pg_attribute
+         where attrelid = 'public.lira_market_listings'::regclass
+           and attname = 'buyer_id')
+      ]::smallint[]
+  ) then
+    alter table public.lira_market_listings
+      add foreign key (buyer_id) references auth.users(id) on delete set null;
+  end if;
+end $$;
+
+create index if not exists lira_market_listings_vitrine_idx
   on public.lira_market_listings (status, expires_at);
-create index lira_market_listings_seller_idx
+create index if not exists lira_market_listings_seller_idx
   on public.lira_market_listings (seller_id, status);
 
 alter table public.lira_market_listings enable row level security;
@@ -44,6 +105,7 @@ grant select on table public.lira_market_listings to authenticated;
 
 -- Vitrine: anúncios ativos e não expirados de qualquer usuário, mais os
 -- próprios em qualquer status (para "meus anúncios" e histórico).
+drop policy if exists lira_market_read_listings on public.lira_market_listings;
 create policy lira_market_read_listings on public.lira_market_listings
   for select to authenticated using (
     (status = 'active' and expires_at > now())
@@ -57,7 +119,7 @@ create policy lira_market_read_listings on public.lira_market_listings
 -- Soma 1 cópia da carta na coleção 'pokemon' do dono, criando o item
 -- (coleção v2 vazia) se ainda não existir. p_entry é o snapshot da
 -- carta (mesmo formato de cards[card_id] na coleção).
-create function public.lira_market_add_card(p_owner uuid, p_card_id text, p_entry jsonb)
+create or replace function public.lira_market_add_card(p_owner uuid, p_card_id text, p_entry jsonb)
 returns void
 language plpgsql security definer set search_path = ''
 as $$
@@ -107,7 +169,7 @@ $$;
 -- Credita Bits no item 'digimon' do dono. Se o vendedor ainda não tem
 -- item 'digimon' (ou payload nulo/sem tamer), cria o mínimo válido
 -- {tamer:{bits:N}} — restoreAccountDigimon normaliza o restante.
-create function public.lira_market_credit_bits(p_owner uuid, p_amount int)
+create or replace function public.lira_market_credit_bits(p_owner uuid, p_amount int)
 returns void
 language plpgsql security definer set search_path = ''
 as $$
@@ -150,7 +212,7 @@ revoke execute on function public.lira_market_credit_bits(uuid, int) from public
 -- coleção. p_first_obtained_at nulo mantém o do anúncio (cancelar /
 -- expirar devolvem a carta como estava); na compra o cliente do
 -- servidor carimba o instante da aquisição.
-create function public.lira_market_listing_entry(
+create or replace function public.lira_market_listing_entry(
   p_listing public.lira_market_listings, p_first_obtained_at bigint
 ) returns jsonb
 language sql immutable set search_path = ''
@@ -174,7 +236,7 @@ revoke execute on function public.lira_market_listing_entry(public.lira_market_l
 -- RPCs públicas do mercado.
 -- ---------------------------------------------------------------------
 
-create function public.lira_market_publish(
+create or replace function public.lira_market_publish(
   p_card_id text, p_price int, p_seller_name text
 ) returns public.lira_market_listings
 language plpgsql security definer set search_path = ''
@@ -261,7 +323,7 @@ begin
 end;
 $$;
 
-create function public.lira_market_cancel(p_listing_id uuid)
+create or replace function public.lira_market_cancel(p_listing_id uuid)
 returns public.lira_market_listings
 language plpgsql security definer set search_path = ''
 as $$
@@ -297,7 +359,7 @@ begin
 end;
 $$;
 
-create function public.lira_market_buy(p_listing_id uuid)
+create or replace function public.lira_market_buy(p_listing_id uuid)
 returns public.lira_market_listings
 language plpgsql security definer set search_path = ''
 as $$
@@ -368,7 +430,7 @@ $$;
 -- Devolução preguiçosa: o cliente chama ao abrir o mercado e recebe de
 -- volta as cartas dos próprios anúncios vencidos. Retorna quantos
 -- anúncios expiraram nesta chamada.
-create function public.lira_market_claim_expired()
+create or replace function public.lira_market_claim_expired()
 returns int
 language plpgsql security definer set search_path = ''
 as $$
