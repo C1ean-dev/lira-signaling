@@ -23,6 +23,8 @@ test('serves room discovery and existing PeerJS signaling on the same port', { t
       METERED_API_KEY: '',
       SUPABASE_URL: '',
       SUPABASE_PUBLISHABLE_KEY: '',
+      SUPABASE_SECRET_KEY: '',
+      SUPABASE_SERVICE_ROLE_KEY: '',
       PORT: '0',
     },
     windowsHide: true,

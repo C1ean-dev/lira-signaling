@@ -29,7 +29,8 @@ const meteredTurn = createMeteredTurnCredentialsHandler()
 app.all('/turn/credentials', createTurnCredentialsHandler())
 app.all('/turn/metered-credentials', meteredTurn)
 app.use('/account', createAccountProxyHandler())
-app.use(PUBLISHED_ROOMS_PATH, createPublishedRoomsHandler())
+const publishedRoomsHandler = createPublishedRoomsHandler()
+app.use(PUBLISHED_ROOMS_PATH, publishedRoomsHandler)
 app.all('/report-issue', express.json({ limit: '10mb' }), createIssueReporterHandler())
 app.all('/report-issue/lira-clean', express.json({ limit: '10mb' }), createIssueReporterHandler({
   targetRepository: 'C1ean-dev/lira-clean',
@@ -88,5 +89,5 @@ httpServer.listen(Number(port), '0.0.0.0', () => {
     void meteredTurn.warmUp()
   }
   stopRelay=startManagedP2PRelay()
-  console.log(`Servidor de Sinalizacao Lira ativo na porta ${httpServer.address().port}`)
+  console.log(`Servidor de Sinalizacao Lira ativo na porta ${httpServer.address().port} (published-rooms: ${publishedRoomsHandler.storageBackend})`)
 })
