@@ -6,8 +6,12 @@ app. O cliente Lira só usa as tabelas e RPCs pelo proxy de conta
 
 ## Como aplicar
 
-As migrations são aplicadas manualmente pelo dono do projeto Supabase, uma
-única vez cada:
+As migrations são aplicadas manualmente pelo dono do projeto Supabase.
+Elas são **idempotentes**: reaplicar a mesma migration (ou aplicar sobre um
+banco onde parte dela já existe) não dá erro nem apaga dados — os objetos
+são criados com guardas de existência (`if not exists`,
+`drop policy if exists`, `create or replace function`) e colunas/PK/FK
+faltantes de uma aplicação parcial são completadas.
 
 - **SQL Editor** do dashboard do Supabase: colar o conteúdo do arquivo em
   `migrations/` e rodar; ou
@@ -19,7 +23,7 @@ As migrations são aplicadas manualmente pelo dono do projeto Supabase, uma
 `lira_account_items` e a RPC `lira_write_account_item`, base do sync de
 conta (perfil, Digimon, amigos, coleção de cartas etc.). Ela já está
 aplicada em produção há tempos e veio do repositório do Lira só como
-registro — não precisa rodar de novo.
+registro — não precisa rodar de novo (e, se rodar, é idempotente).
 
 ## Mercado de cartas Pokémon
 
