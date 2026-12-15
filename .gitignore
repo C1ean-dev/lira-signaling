@@ -5,3 +5,4 @@ npm-debug.log*
 /relay/
 /.build-tools/
 /.lira-p2p/
+/.lira-rooms/

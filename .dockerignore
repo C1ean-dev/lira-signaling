@@ -2,6 +2,7 @@
 .github
 .build-tools
 .lira-p2p
+.lira-rooms
 .env
 .env.*
 node_modules
