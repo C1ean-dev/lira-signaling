@@ -144,14 +144,40 @@ Keep the API token on the backend; it must never be bundled in a frontend or
 committed. GitHub Secrets with these names are safe storage but are not
 automatically injected into the running service.
 
-Each request creates credentials with a 24-hour lifetime and returns only
-`{ iceServers, expiresAt }`. Responses use `Cache-Control: no-store`; CORS permits
-the desktop, web and Android clients without cookies. Issuance is bounded to ten
-requests per minute per IP (behind the server proxy), with a four-second upstream
-timeout. Errors are generic and never include upstream bodies or API tokens.
-An unconfigured server returns 503, and upstream failures return 502, allowing
-the client to fall back to Metered. Existing PeerJS and discovery routes are
-preserved.
+Credentials have a 24-hour lifetime, are shared across clients from an
+in-memory cache, and rotate in the background before expiry instead of being
+minted on every request. Responses return only `{ iceServers, expiresAt }`
+with `Cache-Control: no-store`; CORS permits the desktop, web and Android
+clients without cookies. Issuance is bounded to ten requests per minute per
+IP (behind the server proxy), with a four-second upstream timeout. Errors are
+generic and never include upstream bodies or API tokens. An unconfigured
+server returns 503, and upstream failures return 502, allowing the client to
+fall back to Metered. Existing PeerJS and discovery routes are preserved.
+
+### Global free-tier usage cutoff
+
+Both TURN endpoints stop issuing new credentials once the provider reports
+usage at or above `TURN_USAGE_CUTOFF_RATIO` (default `0.9`) of the free
+quota, answering the same generic 503 as an unconfigured provider so no
+usage numbers leak to unauthenticated clients. Credentials already issued
+stay valid until their 24-hour TTL — there is no mass revocation — which is
+why issuance is cut at 90% instead of 100%. Usage readings are cached for
+`TURN_USAGE_CACHE_SECONDS` (default 300). If a usage API fails, issuance
+fails open with a structured server log, except that a last known reading
+at or above the cutoff keeps the cutoff in force.
+
+Metered needs no extra configuration: usage and quota come from its
+`current_usage` endpoint using `METERED_SECRET_KEY` (apiKey-only mode cannot
+be guarded). Cloudflare usage is only available through the GraphQL
+Analytics API, so set `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_ANALYTICS_API_TOKEN` (a separate token with account analytics
+read permission; the TURN API token cannot read analytics) to enable its
+cutoff. Egress is summed for the TURN key over the current cycle
+(`TURN_CLOUDFLARE_CYCLE_START_DAY`, default 1, UTC) against
+`TURN_CLOUDFLARE_FREE_EGRESS_GB` (default 1000, the Realtime free egress
+allowance shared between SFU and TURN — lower it if SFU shares the quota).
+Without those two variables Cloudflare issuance keeps its previous behavior
+and logs a one-time warning.
 
 Run `node --test test/turnCredentials.test.mjs test/server.test.mjs` to test the
 issuer with a mocked Cloudflare API and the HTTP route with no external calls.
@@ -235,10 +261,16 @@ Run `node --test test/issueReporter.test.mjs` to test the issue reporter with mo
 | `PORT` | No | HTTP and WebSocket listening port | `9000` |
 | `CLOUDFLARE_TURN_KEY_ID` | Yes (for Cloudflare TURN) | Cloudflare Calls TURN key ID | - |
 | `CLOUDFLARE_TURN_API_TOKEN` | Yes (for Cloudflare TURN) | Cloudflare Calls TURN API token | - |
+| `CLOUDFLARE_ACCOUNT_ID` | Optional | Cloudflare account ID; with the analytics token, enables the Cloudflare usage cutoff | - |
+| `CLOUDFLARE_ANALYTICS_API_TOKEN` | Optional | Token with account analytics read, for TURN egress usage via GraphQL | - |
+| `TURN_CLOUDFLARE_FREE_EGRESS_GB` | Optional | Free egress quota in GB the cutoff is measured against | `1000` |
+| `TURN_CLOUDFLARE_CYCLE_START_DAY` | Optional | Day of month (UTC, 1-28) the Cloudflare cycle starts | `1` |
 | `METERED_APP_NAME` | Yes (for Metered TURN) | Metered application subdomain (`<app>.metered.live`) | - |
 | `METERED_SECRET_KEY` | Yes (for Metered ephemeral TURN) | Metered Secret Key kept strictly on the server | - |
 | `METERED_API_KEY` | Optional | Metered API key fallback when `METERED_SECRET_KEY` is omitted | - |
 | `METERED_TURN_URLS` | Optional | Comma-separated Metered TURN URLs override | - |
+| `TURN_USAGE_CUTOFF_RATIO` | Optional | Fraction of free quota where issuance stops (0-1) | `0.9` |
+| `TURN_USAGE_CACHE_SECONDS` | Optional | Usage reading cache lifetime in seconds (30-3600) | `300` |
 | `GITHUB_REPORT_TOKEN` | Yes (for issues) | GitHub PAT for creating issues and secret gists | - |
 | `GITHUB_REPO` | No | Target repository (`owner/repo`) for reported issues | `C1ean-dev/Lira` |
 
