@@ -251,3 +251,67 @@ test('handles upstream errors cleanly, enforces rate limits and body limits, and
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8')
   assert.match(dockerfile, /accountProxy\.mjs/)
 })
+
+test('forwards pokemon market routes with jwt and small body limit, blocks the rest', async t => {
+  const calls = []
+  const srv = await startProxyServer({
+    env: validEnv,
+    fetch: async (url, init) => {
+      calls.push({ url, init })
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  t.after(() => srv.close())
+  const auth = { authorization: 'Bearer aaa.bbb.ccc', 'content-type': 'application/json' }
+
+  // Leitura da vitrine e as quatro RPCs passam com JWT.
+  const list = await fetch(
+    `${srv.baseUrl}/account/rest/v1/lira_market_listings?select=*&status=eq.active`,
+    { headers: auth },
+  )
+  assert.equal(list.status, 200)
+  for (const rpc of ['lira_market_publish', 'lira_market_cancel', 'lira_market_buy', 'lira_market_claim_expired']) {
+    const res = await fetch(`${srv.baseUrl}/account/rest/v1/rpc/${rpc}`, {
+      method: 'POST',
+      headers: auth,
+      body: '{}',
+    })
+    assert.equal(res.status, 200, rpc)
+  }
+  assert.equal(calls.length, 5)
+  assert.ok(calls.every(call => call.init.headers.authorization === 'Bearer aaa.bbb.ccc'))
+  assert.ok(calls.every(call => call.init.headers.apikey === 'sb_publishable_real_key'))
+
+  // Sem JWT: 401 e nada chega ao upstream.
+  for (const [method, path] of [
+    ['GET', '/account/rest/v1/lira_market_listings'],
+    ['POST', '/account/rest/v1/rpc/lira_market_buy'],
+    ['POST', '/account/rest/v1/rpc/lira_market_publish'],
+  ]) {
+    const res = await fetch(`${srv.baseUrl}${path}`, { method })
+    assert.equal(res.status, 401, `${method} ${path}`)
+  }
+
+  // Escrita direta na tabela e RPCs vizinhas continuam bloqueadas.
+  for (const [method, path, expected] of [
+    ['POST', '/account/rest/v1/lira_market_listings', 405],
+    ['PATCH', '/account/rest/v1/lira_market_listings', 405],
+    ['DELETE', '/account/rest/v1/lira_market_listings', 405],
+    ['GET', '/account/rest/v1/rpc/lira_market_buy', 405],
+    ['POST', '/account/rest/v1/rpc/lira_market_delete_all', 404],
+    ['POST', '/account/rest/v1/rpc/lira_market_publish_extra', 404],
+  ]) {
+    const res = await fetch(`${srv.baseUrl}${path}`, { method, headers: auth, body: method === 'GET' ? undefined : '{}' })
+    assert.equal(res.status, expected, `${method} ${path}`)
+  }
+  assert.equal(calls.length, 5)
+
+  // Corpo de RPC de mercado é pequeno: >32KB é 413 sem upstream.
+  const tooLarge = await fetch(`${srv.baseUrl}/account/rest/v1/rpc/lira_market_publish`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ pad: 'a'.repeat(33 * 1024) }),
+  })
+  assert.equal(tooLarge.status, 413)
+  assert.equal(calls.length, 5)
+})
