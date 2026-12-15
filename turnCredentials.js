@@ -3,6 +3,101 @@ const WINDOW_MS = 60000
 const PROPAGATION_MS = 120000
 const ROTATE_BEFORE_EXPIRY_MS = 12 * 3600 * 1000
 const MIN_REMAINING_MS = 60000
+// Global free-tier usage guard: stop issuing new credentials once the
+// provider reports usage at or above this fraction of the free quota.
+// Credentials already issued stay valid until their 24h TTL (there is no
+// mass revocation), which is why the cutoff defaults to 90%, not 100%.
+const DEFAULT_CUTOFF_RATIO = 0.9
+const DEFAULT_USAGE_CACHE_MS = 5 * 60000
+const USAGE_ERROR_RETRY_MS = 60000
+// Cloudflare Realtime includes 1,000 GB/month of egress free, shared
+// between SFU and TURN; only TURN egress for this key is measured here.
+const DEFAULT_CLOUDFLARE_FREE_EGRESS_GB = 1000
+const BYTES_PER_GB = 1e9
+
+function parseCutoffRatio(value) {
+  const ratio = Number(value)
+  return Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio : DEFAULT_CUTOFF_RATIO
+}
+
+function parseUsageCacheMs(value) {
+  const seconds = Number(value)
+  return Number.isFinite(seconds) && seconds >= 30 && seconds <= 3600
+    ? seconds * 1000
+    : DEFAULT_USAGE_CACHE_MS
+}
+
+function parsePositiveNumber(value, fallback) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
+class TurnQuotaExceededError extends Error {
+  constructor(provider) {
+    super('TURN quota exceeded')
+    this.turnQuotaExceeded = true
+    this.provider = provider
+  }
+}
+
+// Reads provider usage through `readUsage()` -> { usage, quota } | null
+// (null = guard not configured, serve as before). Readings are cached;
+// a failed reading fails open with a structured log, except that a last
+// known reading at/above the cutoff keeps the cutoff in force, so a
+// broken metrics API cannot silently reopen issuance past the limit.
+function createUsageGuard({ provider, env, now, logger, readUsage }) {
+  const cutoffRatio = parseCutoffRatio(env.TURN_USAGE_CUTOFF_RATIO)
+  const cacheMs = parseUsageCacheMs(env.TURN_USAGE_CACHE_SECONDS)
+  let cached = null // { usage, quota, readAt }
+  let lastErrorAt = -Infinity
+  let pending = null
+  let unconfigured = false
+
+  async function refresh(time) {
+    const reading = await readUsage(time)
+    if (!reading) {
+      unconfigured = true
+      return null
+    }
+    const { usage, quota } = reading
+    if (!Number.isFinite(usage) || usage < 0 || !Number.isFinite(quota) || quota <= 0) {
+      throw Object.assign(new Error('Invalid usage reading'), { usageGuardCode: 'invalid-reading' })
+    }
+    cached = { usage, quota, readAt: time }
+    return cached
+  }
+
+  return async function assertWithinQuota(time) {
+    if (unconfigured) return
+    if (cached && time - cached.readAt < cacheMs) {
+      if (cached.usage >= cutoffRatio * cached.quota) throw new TurnQuotaExceededError(provider)
+      return
+    }
+    if (!pending && time - lastErrorAt >= USAGE_ERROR_RETRY_MS) {
+      pending = refresh(time)
+        .catch(error => {
+          lastErrorAt = time
+          logger.warn('[TURN usage guard] usage check failed; failing open', {
+            provider,
+            // Never log the raw error message: upstream errors can embed
+            // request URLs carrying secret keys.
+            error: error?.usageGuardCode || error?.name || 'Error',
+            lastKnownUsageRatio: cached ? cached.usage / cached.quota : null,
+          })
+          return cached
+        })
+        .finally(() => { pending = null })
+    }
+    const reading = pending ? await pending : cached
+    if (!reading) {
+      if (unconfigured) {
+        logger.warn('[TURN usage guard] usage guard not configured; issuing without global quota cutoff', { provider })
+      }
+      return
+    }
+    if (reading.usage >= cutoffRatio * reading.quota) throw new TurnQuotaExceededError(provider)
+  }
+}
 const DEFAULT_METERED_TURN_URLS = [
   'turn:global.relay.metered.ca:80',
   'turn:global.relay.metered.ca:80?transport=tcp',
@@ -61,38 +156,134 @@ function createRateLimitedGetHandler({ isConfigured, fetchResponse, now = Date.n
     try {
       const payload = await fetchResponse(time)
       res.end(JSON.stringify(payload))
-    } catch {
-      fail(502, 'TURN credentials temporarily unavailable')
+    } catch (error) {
+      // Quota cutoff answers like an unconfigured provider: no usage
+      // numbers or provider details leak to unauthenticated clients.
+      if (error?.turnQuotaExceeded) fail(503, 'TURN unavailable')
+      else fail(502, 'TURN credentials temporarily unavailable')
     }
   }
 }
 
-export function createTurnCredentialsHandler({ env = process.env, fetch: fetcher = globalThis.fetch, now = Date.now } = {}) {
+function cloudflareCycleStart(time, env) {
+  const day = Math.min(28, Math.max(1, Math.trunc(parsePositiveNumber(env.TURN_CLOUDFLARE_CYCLE_START_DAY, 1))))
+  const date = new Date(time)
+  const start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), day)
+  return time >= start ? start : Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, day)
+}
+
+export function createTurnCredentialsHandler({ env = process.env, fetch: fetcher = globalThis.fetch, now = Date.now, logger = console } = {}) {
+  let active = null
+  let activePromise = null
+
   const getConfig = () => {
     const key = env.CLOUDFLARE_TURN_KEY_ID
     const token = env.CLOUDFLARE_TURN_API_TOKEN
     return key && token && /^[a-zA-Z0-9_-]+$/.test(key) ? { key, token } : null
   }
-  return createRateLimitedGetHandler({
+
+  // TURN usage is only available through the GraphQL Analytics API and
+  // needs an account-scoped token with analytics read; the TURN API token
+  // cannot read it. Without both extra env vars the guard stays off.
+  const assertWithinQuota = createUsageGuard({
+    provider: 'cloudflare',
+    env,
+    now,
+    logger,
+    readUsage: async time => {
+      const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim()
+      const analyticsToken = env.CLOUDFLARE_ANALYTICS_API_TOKEN?.trim()
+      const config = getConfig()
+      if (!accountId || !analyticsToken || !config) return null
+      const dateFrom = new Date(cloudflareCycleStart(time, env)).toISOString().slice(0, 10)
+      const dateTo = new Date(time).toISOString().slice(0, 10)
+      const response = await fetcher('https://api.cloudflare.com/client/v4/graphql', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${analyticsToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: `query TurnEgressUsage($accountId: String!, $keyId: String!, $dateFrom: Date!, $dateTo: Date!) {
+            viewer {
+              accounts(filter: { accountTag: $accountId }) {
+                callsTurnUsageAdaptiveGroups(
+                  limit: 1000
+                  filter: { keyId: $keyId, date_geq: $dateFrom, date_leq: $dateTo }
+                ) {
+                  sum { egressBytes }
+                }
+              }
+            }
+          }`,
+          variables: { accountId, keyId: config.key, dateFrom, dateTo },
+        }),
+        signal: AbortSignal.timeout(4000),
+      })
+      if (!response.ok) throw Object.assign(new Error('Cloudflare analytics request failed'), { usageGuardCode: `http-${response.status}` })
+      const data = await response.json()
+      if (Array.isArray(data?.errors) && data.errors.length) throw Object.assign(new Error('Cloudflare analytics GraphQL error'), { usageGuardCode: 'graphql-error' })
+      const groups = data?.data?.viewer?.accounts?.[0]?.callsTurnUsageAdaptiveGroups
+      if (!Array.isArray(groups)) throw Object.assign(new Error('Invalid Cloudflare analytics response'), { usageGuardCode: 'invalid-response' })
+      const egressBytes = groups.reduce((total, group) => total + (Number(group?.sum?.egressBytes) || 0), 0)
+      const freeGb = parsePositiveNumber(env.TURN_CLOUDFLARE_FREE_EGRESS_GB, DEFAULT_CLOUDFLARE_FREE_EGRESS_GB)
+      return { usage: egressBytes / BYTES_PER_GB, quota: freeGb }
+    },
+  })
+
+  async function mintCredential(time) {
+    const { key, token } = getConfig()
+    const response = await fetcher(`https://rtc.live.cloudflare.com/v1/turn/keys/${key}/credentials/generate-ice-servers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: TTL_SECONDS }),
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!response.ok) throw new Error('Upstream unavailable')
+    const data = await response.json()
+    return { iceServers: validateIceServers(data.iceServers), expiresAt: time + TTL_SECONDS * 1000 }
+  }
+
+  // Share one credential across clients and rotate it in the background
+  // before expiry, like the Metered handler, instead of minting a fresh
+  // credential (and an upstream API call) on every request.
+  async function loadCredential(time) {
+    if (active && active.expiresAt > time + MIN_REMAINING_MS) {
+      if (active.expiresAt - time <= ROTATE_BEFORE_EXPIRY_MS && !activePromise) {
+        activePromise = mintCredential(time)
+          .then(entry => { active = entry; return entry })
+          .catch(() => active)
+          .finally(() => { activePromise = null })
+      }
+      return active
+    }
+    if (!activePromise) {
+      activePromise = mintCredential(time)
+        .then(entry => { active = entry; return entry })
+        .finally(() => { activePromise = null })
+    }
+    return activePromise
+  }
+
+  const handler = createRateLimitedGetHandler({
     now,
     isConfigured: () => Boolean(getConfig()),
     fetchResponse: async time => {
-      const { key, token } = getConfig()
-      const response = await fetcher(`https://rtc.live.cloudflare.com/v1/turn/keys/${key}/credentials/generate-ice-servers`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl: TTL_SECONDS }),
-        signal: AbortSignal.timeout(4000),
-      })
-      if (!response.ok) throw new Error('Upstream unavailable')
-      const data = await response.json()
-      const iceServers = validateIceServers(data.iceServers)
-      return { iceServers, expiresAt: time + TTL_SECONDS * 1000 }
+      await assertWithinQuota(time)
+      return loadCredential(time)
     },
   })
+
+  handler.warmUp = async () => {
+    if (!getConfig() || active || activePromise) return
+    try {
+      const time = now()
+      await assertWithinQuota(time)
+      await loadCredential(time)
+    } catch {}
+  }
+
+  return handler
 }
 
-export function createMeteredTurnCredentialsHandler({ env = process.env, fetch: fetcher = globalThis.fetch, now = Date.now } = {}) {
+export function createMeteredTurnCredentialsHandler({ env = process.env, fetch: fetcher = globalThis.fetch, now = Date.now, logger = console } = {}) {
   let active = null
   let staged = null
   let activePromise = null
@@ -110,6 +301,27 @@ export function createMeteredTurnCredentialsHandler({ env = process.env, fetch: 
       configuredUrls: parseConfiguredTurnUrls(env.METERED_TURN_URLS),
     }
   }
+
+  // The real quota comes from Metered's current_usage endpoint (the
+  // published free-plan numbers diverge); it needs the secret key, so
+  // apiKey-only mode cannot be guarded and keeps serving as before.
+  const assertWithinQuota = createUsageGuard({
+    provider: 'metered',
+    env,
+    now,
+    logger,
+    readUsage: async () => {
+      const config = getConfig()
+      if (!config?.secretKey) return null
+      const response = await fetcher(
+        `https://${config.appName}.metered.live/api/v1/turn/current_usage?secretKey=${encodeURIComponent(config.secretKey)}`,
+        { signal: AbortSignal.timeout(4000) },
+      )
+      if (!response.ok) throw Object.assign(new Error('Metered usage request failed'), { usageGuardCode: `http-${response.status}` })
+      const data = await response.json()
+      return { usage: Number(data?.usageInGB), quota: Number(data?.quotaInGB) }
+    },
+  })
 
   async function fetchIceServersByApiKey(appName, apiKey) {
     const response = await fetcher(
@@ -162,6 +374,7 @@ export function createMeteredTurnCredentialsHandler({ env = process.env, fetch: 
     now,
     isConfigured: () => Boolean(getConfig()),
     fetchResponse: async time => {
+      await assertWithinQuota(time)
       const config = getConfig()
       if (!config.secretKey) {
         const iceServers = await fetchIceServersByApiKey(config.appName, config.apiKey)
@@ -199,6 +412,7 @@ export function createMeteredTurnCredentialsHandler({ env = process.env, fetch: 
     const config = getConfig()
     if (!config?.secretKey || active || activePromise) return
     const time = now()
+    try { await assertWithinQuota(time) } catch { return }
     activePromise = mintEphemeral(config, time)
       .then(entry => { active = entry; return entry })
       .finally(() => { activePromise = null })

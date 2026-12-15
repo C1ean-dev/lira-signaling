@@ -26,7 +26,8 @@ app.use('/updates/lira', liraUpdates.router)
 app.all(CATALOG_PATH, express.json({limit:'128kb'}), createP2PCatalog())
 app.get('/health', (_req,res)=>res.json({ok:true}))
 const meteredTurn = createMeteredTurnCredentialsHandler()
-app.all('/turn/credentials', createTurnCredentialsHandler())
+const cloudflareTurn = createTurnCredentialsHandler()
+app.all('/turn/credentials', cloudflareTurn)
 app.all('/turn/metered-credentials', meteredTurn)
 app.use('/account', createAccountProxyHandler())
 const publishedRoomsHandler = createPublishedRoomsHandler()
@@ -87,6 +88,7 @@ httpServer.listen(Number(port), '0.0.0.0', () => {
   if (process.env.LIRA_UPDATE_CACHE_DISABLED !== '1') {
     void liraUpdates.start().catch(() => console.warn('[Lira Updates] Não foi possível iniciar o cache.'))
     void meteredTurn.warmUp()
+    void cloudflareTurn.warmUp()
   }
   stopRelay=startManagedP2PRelay()
   console.log(`Servidor de Sinalizacao Lira ativo na porta ${httpServer.address().port} (published-rooms: ${publishedRoomsHandler.storageBackend})`)
