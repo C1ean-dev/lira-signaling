@@ -273,6 +273,7 @@ Este repositório inclui um `Dockerfile` multi-stage pronto para **Northflank** 
    - `PUBLIC_BASE_URL`: URL pública HTTPS do serviço (ex.: `https://seu-servico.northflank.app`). Usada automaticamente em `/updates/*`, `/report-issue/lira-clean/attachments`, `/p2p/catalog/v1` e `/p2p/relay`.
    - `CLOUDFLARE_TURN_KEY_ID` e `CLOUDFLARE_TURN_API_TOKEN`
    - `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_...`, nunca `sb_secret_`) para habilitar a sincronização de contas em `/account/*`
+   - `SUPABASE_SECRET_KEY` (`sb_secret_...` ou `service_role` JWT, exclusivamente server-side) para persistir salas publicadas (`/published-rooms`) na tabela `public.lira_published_rooms` do Supabase (migração em `supabase/migrations/20261215120000_published_rooms.sql`). Se omitida, `/published-rooms` usa o diretório local `LIRA_PUBLISHED_ROOMS_DIR` (efêmero no Sandbox).
    - `GITHUB_REPORT_TOKEN` (e opcionalmente `LIRA_UPDATE_PUBLISH_TOKEN`)
    - Para **compilar e ativar o relay Rust (`/p2p/relay`)** no build Docker, passe `LIRA_RELAY_SOURCE_TOKEN` (token GitHub com `Contents: Read` em `C1ean-dev/lira-clean`) **ou** `LIRA_BUILD_RELAY=1` (reaproveitando `GITHUB_REPORT_TOKEN`) como variável/build-arg. Para um deploy rápido só com Node (~15s, sem compilar Rust), deixe `LIRA_RELAY_SOURCE_TOKEN` vazio ou defina `LIRA_BUILD_RELAY=0`.
 

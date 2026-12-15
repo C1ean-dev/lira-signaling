@@ -450,3 +450,223 @@ test('handles CORS preflight cleanly', async t => {
   assert.equal(preflight.headers.get('access-control-allow-origin'), '*')
   assert.match(preflight.headers.get('access-control-allow-methods') || '', /DELETE/)
 })
+
+function createMockSupabaseFetch() {
+  const rows = new Map()
+  const requests = []
+
+  const fetcher = async (inputUrl, init = {}) => {
+    const url = new URL(String(inputUrl))
+    const method = (init.method || 'GET').toUpperCase()
+    const headers = Object.fromEntries(
+      Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]),
+    )
+    const body = init.body ? JSON.parse(String(init.body)) : undefined
+    requests.push({ method, pathname: url.pathname, search: url.search, headers, body })
+
+    const codeFilter = url.searchParams.get('code')
+    const revFilter = url.searchParams.get('revision')
+    const selectParam = url.searchParams.get('select') || '*'
+    const eqCode = codeFilter?.startsWith('eq.') ? codeFilter.slice(3) : null
+    const eqRev = revFilter?.startsWith('eq.') ? Number(revFilter.slice(3)) : null
+
+    const project = (row) => {
+      if (selectParam === '*') return { ...row }
+      const cols = selectParam.split(',').map((c) => c.trim()).filter(Boolean)
+      const out = {}
+      for (const col of cols) {
+        if (col in row) out[col] = row[col]
+      }
+      return out
+    }
+
+    if (method === 'GET') {
+      const matched = eqCode
+        ? (rows.has(eqCode) ? [rows.get(eqCode)] : [])
+        : Array.from(rows.values()).sort((a, b) => Number(b.updated_at) - Number(a.updated_at))
+      return new Response(JSON.stringify(matched.map(project)), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    if (method === 'POST') {
+      rows.set(body.code, { ...body })
+      return new Response('', { status: 201 })
+    }
+
+    if (method === 'PATCH') {
+      const current = eqCode ? rows.get(eqCode) : null
+      if (!current || (eqRev !== null && Number(current.revision) !== eqRev)) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      const next = { ...current, ...body }
+      rows.set(eqCode, next)
+      return new Response(JSON.stringify([project(next)]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    if (method === 'DELETE') {
+      if (eqCode) rows.delete(eqCode)
+      return new Response(null, { status: 204 })
+    }
+
+    return new Response('Method Not Allowed', { status: 405 })
+  }
+
+  return { fetcher, rows, requests }
+}
+
+async function startSupabaseFixture(t, { secretKey = 'sb_secret_test_key_123', mockSupabase, now, cacheTtlMs = 2000 } = {}) {
+  const mock = mockSupabase ?? createMockSupabaseFetch()
+  let clock = 1_700_000_000_000
+  const getNow = now ?? (() => clock)
+  const app = express()
+  const handler = createPublishedRoomsHandler({
+    env: {
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SECRET_KEY: secretKey,
+    },
+    now: getNow,
+    fetch: mock.fetcher,
+    cacheTtlMs,
+  })
+  assert.equal(handler.storageBackend, 'supabase')
+  app.use(PUBLISHED_ROOMS_PATH, handler)
+  const server = createServer(app)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${server.address().port}${PUBLISHED_ROOMS_PATH}`
+  return {
+    baseUrl,
+    mock,
+    advance: (ms) => { clock += ms },
+    now: getNow,
+  }
+}
+
+test('persists published rooms in Supabase across restarts using apikey only for sb_secret_ keys', async t => {
+  const mock = createMockSupabaseFetch()
+  let clock = 1_700_000_000_000
+  const owner = await createIdentity()
+
+  const first = await startSupabaseFixture(t, { mockSupabase: mock, now: () => clock })
+  const publishRes = await fetch(first.baseUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      code: 'SUPA-01',
+      name: 'Sala Supabase',
+      description: 'Persistida no banco',
+      color: '#4c6ef5',
+      maxPlayers: 25,
+      ownerName: 'Ana',
+      mapData: sampleMap,
+      auth: await signPublish(owner, {
+        code: 'SUPA-01',
+        name: 'Sala Supabase',
+        description: 'Persistida no banco',
+        color: '#4c6ef5',
+        maxPlayers: 25,
+        mapData: sampleMap,
+        timestamp: clock,
+      }),
+    }),
+  })
+  assert.equal(publishRes.status, 201)
+  const created = await publishRes.json()
+  assert.equal(created.room.code, 'SUPA-01')
+  assert.equal(created.room.revision, 1)
+  assert.equal(mock.rows.has('SUPA-01'), true)
+  assert.equal(typeof mock.rows.get('SUPA-01').map_data_gzip, 'string')
+
+  // Verify sb_secret_ key is sent in apikey header and NEVER in Authorization Bearer.
+  assert.ok(mock.requests.length > 0)
+  for (const req of mock.requests) {
+    assert.equal(req.headers.apikey, 'sb_secret_test_key_123')
+    assert.equal(req.headers.authorization, undefined)
+  }
+
+  // Fresh handler simulating container redeploy reads the persisted room from Supabase.
+  const second = await startSupabaseFixture(t, { mockSupabase: mock, now: () => clock })
+  const listRes = await fetch(second.baseUrl)
+  assert.equal(listRes.status, 200)
+  const listed = await listRes.json()
+  assert.equal(listed.rooms.length, 1)
+  assert.equal(listed.rooms[0].code, 'SUPA-01')
+  assert.equal(listed.rooms[0].mapData, undefined)
+
+  // Metadata list query must not request map_data_gzip.
+  const listReq = mock.requests.find(r => r.method === 'GET' && !r.search.includes('code=eq.'))
+  assert.ok(listReq)
+  assert.equal(listReq.search.includes('map_data_gzip'), false)
+
+  // Detail endpoint returns decompressed mapData.
+  const detailRes = await fetch(`${second.baseUrl}/SUPA-01`)
+  assert.equal(detailRes.status, 200)
+  const detail = await detailRes.json()
+  assert.deepEqual(detail.mapData, sampleMap)
+
+  // Update map with expectedRevision=1 succeeds -> revision=2; stale revision=1 fails with 409.
+  const nextMap = { ...sampleMap, furniture: [...sampleMap.furniture, { id: 'f2', defId: 'chair', x: 7, y: 7 }] }
+  const updateRes = await fetch(`${second.baseUrl}/SUPA-01/map`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      mapData: nextMap,
+      expectedRevision: 1,
+      auth: await signMapUpdate(owner, { code: 'SUPA-01', mapData: nextMap, expectedRevision: 1, timestamp: clock }),
+    }),
+  })
+  assert.equal(updateRes.status, 200)
+  assert.equal((await updateRes.json()).room.revision, 2)
+
+  const staleRes = await fetch(`${second.baseUrl}/SUPA-01/map`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      mapData: sampleMap,
+      expectedRevision: 1,
+      auth: await signMapUpdate(owner, { code: 'SUPA-01', mapData: sampleMap, expectedRevision: 1, timestamp: clock }),
+    }),
+  })
+  assert.equal(staleRes.status, 409)
+
+  // Owner unpublishes -> deleted from Supabase and list cache invalidated immediately.
+  const delRes = await fetch(`${second.baseUrl}/SUPA-01`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      auth: await signUnpublish(owner, { code: 'SUPA-01', timestamp: clock }),
+    }),
+  })
+  assert.equal(delRes.status, 200)
+  assert.equal(mock.rows.has('SUPA-01'), false)
+  const listAfter = await (await fetch(second.baseUrl)).json()
+  assert.equal(listAfter.rooms.length, 0)
+})
+
+test('sends Authorization Bearer for legacy JWT service_role keys and ignores publishable keys', async t => {
+  const legacyKey = 'eyJhbGciOiJIUzI1NiJ9.payload.sig'
+  const fx = await startSupabaseFixture(t, { secretKey: legacyKey })
+  await fetch(fx.baseUrl)
+  assert.equal(fx.mock.requests[0].headers.apikey, legacyKey)
+  assert.equal(fx.mock.requests[0].headers.authorization, `Bearer ${legacyKey}`)
+
+  // Publishable key must NOT activate the Supabase backend (falls back to disk).
+  const dir = mkdtempSync(join(tmpdir(), 'lira-pub-fallback-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fallbackHandler = createPublishedRoomsHandler({
+    env: {
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SECRET_KEY: 'sb_publishable_should_not_be_used',
+      LIRA_PUBLISHED_ROOMS_DIR: dir,
+    },
+  })
+  assert.equal(fallbackHandler.storageBackend, 'disk')
+})

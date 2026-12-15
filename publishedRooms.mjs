@@ -7,6 +7,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 export const PUBLISHED_ROOMS_PATH = '/published-rooms'
 
 const DEFAULT_ROOMS_DIR = '.lira-rooms'
+const DEFAULT_SUPABASE_TABLE = 'lira_published_rooms'
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 const MAX_ROOMS = 256
 const AUTH_WINDOW_MS = 5 * 60 * 1000
@@ -16,8 +17,29 @@ const RATE_WINDOW_MS = 60_000
 const WRITE_LIMIT_PER_MIN = 180
 const READ_LIMIT_PER_MIN = 360
 const MAX_RATE_ENTRIES = 10_000
+const SUPABASE_TIMEOUT_MS = 15_000
+const SUPABASE_LIST_CACHE_TTL_MS = 2_000
 const ROOM_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{2,63}$/
 const P256_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d030107034200', 'hex')
+
+const METADATA_COLUMNS = [
+  'code',
+  'name',
+  'description',
+  'color',
+  'max_players',
+  'zones_count',
+  'furniture_count',
+  'channels',
+  'owner_public_key',
+  'owner_key_fp',
+  'owner_name',
+  'owner_color',
+  'revision',
+  'created_at',
+  'updated_at',
+  'map_updated_at',
+].join(',')
 
 function setCorsHeaders(res) {
   res.setHeader('Cache-Control', 'no-store')
@@ -74,6 +96,17 @@ function extractMapCounts(mapData) {
   return { zonesCount, furnitureCount }
 }
 
+function encodeMapDataGzipBase64(mapData) {
+  return gzipSync(Buffer.from(JSON.stringify(mapData), 'utf8')).toString('base64')
+}
+
+function decodeMapDataGzipBase64(encoded) {
+  if (typeof encoded !== 'string' || !encoded) {
+    throw new Error('Missing compressed map payload')
+  }
+  return JSON.parse(gunzipSync(Buffer.from(encoded, 'base64')).toString('utf8'))
+}
+
 function verifyP256Auth(auth, canonicalPayload, now) {
   if (!auth || typeof auth !== 'object') return null
   const { publicKey, timestamp, signature } = auth
@@ -97,21 +130,88 @@ function verifyP256Auth(auth, canonicalPayload, now) {
   }
 }
 
-export function createPublishedRoomsHandler({
-  env = process.env,
-  now = Date.now,
-  maxRooms = MAX_ROOMS,
-  sessionTtlMs = SESSION_TTL_MS,
-} = {}) {
-  const storageDir = (env.LIRA_PUBLISHED_ROOMS_DIR || DEFAULT_ROOMS_DIR).trim() || DEFAULT_ROOMS_DIR
+function parseSupabaseConfig(env) {
+  const rawUrl = env.SUPABASE_URL?.trim()
+  const secretKey = (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  if (!rawUrl || !secretKey || secretKey.startsWith('sb_publishable_')) return null
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.username || parsed.password) return null
+    const isLocalHttp = parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)
+    if (parsed.protocol !== 'https:' && !isLocalHttp) return null
+    const rawTable = env.SUPABASE_PUBLISHED_ROOMS_TABLE?.trim() || DEFAULT_SUPABASE_TABLE
+    const table = /^[a-z_][a-z0-9_]{0,62}$/.test(rawTable) ? rawTable : DEFAULT_SUPABASE_TABLE
+    return { url: parsed.origin, secretKey, table }
+  } catch {
+    return null
+  }
+}
+
+function buildSupabaseHeaders(secretKey, extra = {}) {
+  const headers = {
+    apikey: secretKey,
+    accept: 'application/json',
+    ...extra,
+  }
+  // New opaque sb_secret_ keys must be sent only in apikey, never as Authorization Bearer JWT.
+  if (!secretKey.startsWith('sb_secret_')) {
+    headers.authorization = `Bearer ${secretKey}`
+  }
+  return headers
+}
+
+function rowToRecord(row) {
+  if (!row || typeof row !== 'object') return null
+  const code = normalizeCode(row.code)
+  if (!code || typeof row.owner_key_fp !== 'string' || typeof row.name !== 'string') return null
+  return {
+    id: `room-${code}`,
+    code,
+    name: row.name,
+    description: typeof row.description === 'string' ? row.description : '',
+    color: typeof row.color === 'string' ? row.color : '#4c6ef5',
+    maxPlayers: Number.isFinite(Number(row.max_players)) ? Number(row.max_players) : 25,
+    zonesCount: Number.isFinite(Number(row.zones_count)) ? Number(row.zones_count) : 0,
+    furnitureCount: Number.isFinite(Number(row.furniture_count)) ? Number(row.furniture_count) : 0,
+    ...(Array.isArray(row.channels) ? { channels: row.channels } : {}),
+    ownerPublicKey: typeof row.owner_public_key === 'string' ? row.owner_public_key : '',
+    ownerKeyFp: row.owner_key_fp,
+    ownerName: typeof row.owner_name === 'string' ? row.owner_name : 'Anfitrião',
+    ownerColor: typeof row.owner_color === 'string' ? row.owner_color : (row.color || '#4c6ef5'),
+    revision: Number.isFinite(Number(row.revision)) ? Number(row.revision) : 1,
+    createdAt: Number(row.created_at) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+    mapUpdatedAt: Number(row.map_updated_at) || 0,
+  }
+}
+
+function recordToRow(record, mapData) {
+  return {
+    code: record.code,
+    name: record.name,
+    description: record.description || '',
+    color: record.color || '#4c6ef5',
+    max_players: record.maxPlayers || 25,
+    zones_count: record.zonesCount ?? 0,
+    furniture_count: record.furnitureCount ?? 0,
+    channels: Array.isArray(record.channels) ? record.channels : null,
+    owner_public_key: record.ownerPublicKey,
+    owner_key_fp: record.ownerKeyFp,
+    owner_name: record.ownerName || 'Anfitrião',
+    owner_color: record.ownerColor || record.color || '#4c6ef5',
+    revision: record.revision,
+    created_at: record.createdAt,
+    updated_at: record.updatedAt,
+    map_updated_at: record.mapUpdatedAt,
+    map_data_gzip: encodeMapDataGzipBase64(mapData),
+  }
+}
+
+function createDiskPublishedRoomsStore(storageDir) {
   const indexPath = join(storageDir, 'index.json')
   const mapsDir = join(storageDir, 'maps')
-
   /** @type {Map<string, any>} */
   const rooms = new Map()
-  /** @type {Map<string, any>} */
-  const sessions = new Map()
-  const rateBuckets = new Map()
 
   const ensureDirs = () => {
     mkdirSync(mapsDir, { recursive: true })
@@ -161,6 +261,197 @@ export function createPublishedRoomsHandler({
       unlinkSync(mapFilePath(code))
     } catch {}
   }
+
+  loadFromDisk()
+
+  return {
+    backend: 'disk',
+    async listMetadata() {
+      return Array.from(rooms.values())
+    },
+    async getMetadata(code) {
+      return rooms.get(code) || null
+    },
+    async getRoomWithMap(code) {
+      const record = rooms.get(code)
+      if (!record) return null
+      return { record, mapData: readMapFile(code) }
+    },
+    async countRooms() {
+      return rooms.size
+    },
+    async upsertRoom(record, mapData) {
+      saveMapFile(record.code, mapData)
+      rooms.set(record.code, record)
+      saveIndex()
+    },
+    async updateRoomMap(code, nextRecord, mapData, expectedRevision) {
+      const current = rooms.get(code)
+      if (!current) return { ok: false, notFound: true }
+      if (expectedRevision !== null && expectedRevision !== current.revision) {
+        return { ok: false, conflict: true, currentRevision: current.revision }
+      }
+      saveMapFile(code, mapData)
+      rooms.set(code, nextRecord)
+      saveIndex()
+      return { ok: true }
+    },
+    async deleteRoom(code) {
+      rooms.delete(code)
+      deleteMapFile(code)
+      saveIndex()
+    },
+  }
+}
+
+function createSupabasePublishedRoomsStore({
+  url,
+  secretKey,
+  table,
+  fetch: fetcher = globalThis.fetch,
+  now = Date.now,
+  cacheTtlMs = SUPABASE_LIST_CACHE_TTL_MS,
+}) {
+  const restBase = `${url}/rest/v1/${table}`
+  /** @type {{ expiresAt: number, records: any[] } | null} */
+  let listCache = null
+
+  const invalidateCache = () => {
+    listCache = null
+  }
+
+  const request = async (pathAndQuery, { method = 'GET', headers = {}, body } = {}) => {
+    const res = await fetcher(`${restBase}${pathAndQuery}`, {
+      method,
+      headers: buildSupabaseHeaders(secretKey, {
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      }),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(SUPABASE_TIMEOUT_MS),
+    })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      const err = new Error(`Supabase REST error (${res.status}): ${text.slice(0, 200)}`)
+      err.status = res.status
+      throw err
+    }
+    if (res.status === 204) return null
+    const text = await res.text()
+    return text ? JSON.parse(text) : null
+  }
+
+  return {
+    backend: 'supabase',
+    async listMetadata() {
+      const currentTime = now()
+      if (listCache && listCache.expiresAt > currentTime) {
+        return listCache.records
+      }
+      const rows = await request(`?select=${METADATA_COLUMNS}&order=updated_at.desc`)
+      const records = Array.isArray(rows) ? rows.map(rowToRecord).filter(Boolean) : []
+      if (cacheTtlMs > 0) {
+        listCache = { expiresAt: currentTime + cacheTtlMs, records }
+      }
+      return records
+    },
+    async getMetadata(code) {
+      const rows = await request(`?code=eq.${encodeURIComponent(code)}&select=${METADATA_COLUMNS}&limit=1`)
+      if (!Array.isArray(rows) || rows.length === 0) return null
+      return rowToRecord(rows[0])
+    },
+    async getRoomWithMap(code) {
+      const rows = await request(`?code=eq.${encodeURIComponent(code)}&select=${METADATA_COLUMNS},map_data_gzip&limit=1`)
+      if (!Array.isArray(rows) || rows.length === 0) return null
+      const record = rowToRecord(rows[0])
+      if (!record) return null
+      return {
+        record,
+        mapData: decodeMapDataGzipBase64(rows[0].map_data_gzip),
+      }
+    },
+    async countRooms() {
+      const records = await this.listMetadata()
+      return records.length
+    },
+    async upsertRoom(record, mapData) {
+      await request('?on_conflict=code', {
+        method: 'POST',
+        headers: { prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: recordToRow(record, mapData),
+      })
+      invalidateCache()
+    },
+    async updateRoomMap(code, nextRecord, mapData, expectedRevision) {
+      const filter = expectedRevision !== null
+        ? `?code=eq.${encodeURIComponent(code)}&revision=eq.${expectedRevision}&select=code,revision`
+        : `?code=eq.${encodeURIComponent(code)}&select=code,revision`
+      const updated = await request(filter, {
+        method: 'PATCH',
+        headers: { prefer: 'return=representation' },
+        body: {
+          name: nextRecord.name,
+          description: nextRecord.description || '',
+          color: nextRecord.color || '#4c6ef5',
+          zones_count: nextRecord.zonesCount ?? 0,
+          furniture_count: nextRecord.furnitureCount ?? 0,
+          ...(nextRecord.channels !== undefined ? { channels: nextRecord.channels } : {}),
+          updated_at: nextRecord.updatedAt,
+          map_updated_at: nextRecord.mapUpdatedAt,
+          revision: nextRecord.revision,
+          map_data_gzip: encodeMapDataGzipBase64(mapData),
+        },
+      })
+      invalidateCache()
+      if (!Array.isArray(updated) || updated.length === 0) {
+        const latest = await this.getMetadata(code)
+        if (!latest) return { ok: false, notFound: true }
+        return { ok: false, conflict: true, currentRevision: latest.revision }
+      }
+      return { ok: true }
+    },
+    async deleteRoom(code) {
+      await request(`?code=eq.${encodeURIComponent(code)}`, {
+        method: 'DELETE',
+        headers: { prefer: 'return=minimal' },
+      })
+      invalidateCache()
+    },
+  }
+}
+
+function asyncRoute(handler) {
+  return (req, res) => {
+    Promise.resolve(handler(req, res)).catch((err) => {
+      if (res.writableEnded) return
+      console.error('[Published Rooms] Unexpected route error:', err?.message || err)
+      sendJson(res, 500, { error: 'Internal published rooms error' })
+    })
+  }
+}
+
+export function createPublishedRoomsHandler({
+  env = process.env,
+  now = Date.now,
+  maxRooms = MAX_ROOMS,
+  sessionTtlMs = SESSION_TTL_MS,
+  fetch: fetcher = globalThis.fetch,
+  cacheTtlMs = SUPABASE_LIST_CACHE_TTL_MS,
+} = {}) {
+  const supabaseConfig = parseSupabaseConfig(env)
+  const storageDir = (env.LIRA_PUBLISHED_ROOMS_DIR || DEFAULT_ROOMS_DIR).trim() || DEFAULT_ROOMS_DIR
+  const store = supabaseConfig
+    ? createSupabasePublishedRoomsStore({
+        ...supabaseConfig,
+        fetch: fetcher,
+        now,
+        cacheTtlMs,
+      })
+    : createDiskPublishedRoomsStore(storageDir)
+
+  /** @type {Map<string, any>} */
+  const sessions = new Map()
+  const rateBuckets = new Map()
 
   const pruneSessions = (currentTime) => {
     for (const [code, session] of sessions) {
@@ -225,9 +516,8 @@ export function createPublishedRoomsHandler({
     return true
   }
 
-  loadFromDisk()
-
   const router = express.Router()
+  router.storageBackend = store.backend
 
   router.use((req, res, next) => {
     setCorsHeaders(res)
@@ -255,30 +545,37 @@ export function createPublishedRoomsHandler({
   })
 
   // GET /published-rooms
-  router.get('/', (_req, res) => {
+  router.get('/', asyncRoute(async (_req, res) => {
     const currentTime = now()
     pruneSessions(currentTime)
-    const list = Array.from(rooms.values(), (record) => toPublicSummary(record, currentTime))
+    let records
+    try {
+      records = await store.listMetadata()
+    } catch {
+      return sendJson(res, 502, { error: 'Failed to load published rooms' })
+    }
+    const list = records
+      .map((record) => toPublicSummary(record, currentTime))
       .sort((a, b) => b.playerCount - a.playerCount || b.updatedAt - a.updatedAt)
     sendJson(res, 200, { rooms: list })
-  })
+  }))
 
   // GET /published-rooms/:code
-  router.get('/:code', (req, res) => {
+  router.get('/:code', asyncRoute(async (req, res) => {
     const code = normalizeCode(req.params.code)
     if (!code) return sendJson(res, 400, { error: 'Invalid room code' })
-    const record = rooms.get(code)
-    if (!record) return sendJson(res, 404, { error: 'Published room not found' })
+    let loaded
     try {
-      const mapData = readMapFile(code)
-      sendJson(res, 200, { room: toPublicSummary(record, now()), mapData })
+      loaded = await store.getRoomWithMap(code)
     } catch {
-      sendJson(res, 500, { error: 'Failed to read saved map' })
+      return sendJson(res, 500, { error: 'Failed to read saved map' })
     }
-  })
+    if (!loaded) return sendJson(res, 404, { error: 'Published room not found' })
+    sendJson(res, 200, { room: toPublicSummary(loaded.record, now()), mapData: loaded.mapData })
+  }))
 
   // POST /published-rooms — publish a new room or update existing room owned by the caller
-  router.post('/', (req, res) => {
+  router.post('/', asyncRoute(async (req, res) => {
     const currentTime = now()
     const body = req.body
     if (!body || typeof body !== 'object') return sendJson(res, 400, { error: 'Invalid request body' })
@@ -307,12 +604,26 @@ export function createPublishedRoomsHandler({
     )
     if (!verified) return sendJson(res, 401, { error: 'Invalid signature' })
 
-    const existing = rooms.get(code)
+    let existing
+    try {
+      existing = await store.getMetadata(code)
+    } catch {
+      return sendJson(res, 502, { error: 'Failed to read existing published room' })
+    }
+
     if (existing && existing.ownerKeyFp !== verified.fingerprint) {
       return sendJson(res, 409, { error: 'Room code is already published by another owner' })
     }
-    if (!existing && rooms.size >= maxRooms) {
-      return sendJson(res, 507, { error: 'Published rooms capacity reached' })
+    if (!existing) {
+      let totalRooms
+      try {
+        totalRooms = await store.countRooms()
+      } catch {
+        return sendJson(res, 502, { error: 'Failed to check published rooms capacity' })
+      }
+      if (totalRooms >= maxRooms) {
+        return sendJson(res, 507, { error: 'Published rooms capacity reached' })
+      }
     }
 
     const ownerName = sanitizeString(body.ownerName, 160, existing?.ownerName || 'Anfitrião')
@@ -341,9 +652,7 @@ export function createPublishedRoomsHandler({
     }
 
     try {
-      saveMapFile(code, body.mapData)
-      rooms.set(code, nextRecord)
-      saveIndex()
+      await store.upsertRoom(nextRecord, body.mapData)
     } catch {
       return sendJson(res, 500, { error: 'Failed to persist published room' })
     }
@@ -368,18 +677,33 @@ export function createPublishedRoomsHandler({
     }
 
     sendJson(res, existing ? 200 : 201, { room: toPublicSummary(nextRecord, currentTime) })
-  })
+  }))
 
   // POST /published-rooms/:code/session — atomic enter / claim / heartbeat
-  router.post('/:code/session', (req, res) => {
+  router.post('/:code/session', asyncRoute(async (req, res) => {
     const currentTime = now()
     const code = normalizeCode(req.params.code)
     if (!code) return sendJson(res, 400, { error: 'Invalid room code' })
-    const record = rooms.get(code)
-    if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
     const body = req.body
     if (!body || typeof body !== 'object') return sendJson(res, 400, { error: 'Invalid request body' })
+
+    const includeMap = body.includeMap !== false
+    let record
+    let mapData
+    try {
+      if (includeMap) {
+        const loaded = await store.getRoomWithMap(code)
+        if (!loaded) return sendJson(res, 404, { error: 'Published room not found' })
+        record = loaded.record
+        mapData = loaded.mapData
+      } else {
+        record = await store.getMetadata(code)
+        if (!record) return sendJson(res, 404, { error: 'Published room not found' })
+      }
+    } catch {
+      return sendJson(res, 500, { error: 'Failed to read saved map' })
+    }
 
     const hostId = sanitizeString(body.hostId, 256)
     const hostName = sanitizeString(body.hostName, 160)
@@ -399,7 +723,6 @@ export function createPublishedRoomsHandler({
 
     pruneSessions(currentTime)
     const existingSession = sessions.get(code)
-    const includeMap = body.includeMap !== false
 
     const canTakeover = Boolean(
       body.takeover &&
@@ -421,15 +744,6 @@ export function createPublishedRoomsHandler({
         lastHeartbeat: currentTime,
       })
 
-      let mapData
-      if (includeMap) {
-        try {
-          mapData = readMapFile(code)
-        } catch {
-          return sendJson(res, 500, { error: 'Failed to read saved map' })
-        }
-      }
-
       return sendJson(res, 200, {
         role: 'host',
         hostId,
@@ -437,15 +751,6 @@ export function createPublishedRoomsHandler({
         room: toPublicSummary(record, currentTime),
         ...(includeMap ? { mapData } : {}),
       })
-    }
-
-    let mapData
-    if (includeMap) {
-      try {
-        mapData = readMapFile(code)
-      } catch {
-        mapData = undefined
-      }
     }
 
     return sendJson(res, 200, {
@@ -456,14 +761,19 @@ export function createPublishedRoomsHandler({
       room: toPublicSummary(record, currentTime),
       ...(includeMap && mapData !== undefined ? { mapData } : {}),
     })
-  })
+  }))
 
   // DELETE /published-rooms/:code/session — release active host session cleanly
-  router.delete('/:code/session', (req, res) => {
+  router.delete('/:code/session', asyncRoute(async (req, res) => {
     const currentTime = now()
     const code = normalizeCode(req.params.code)
     if (!code) return sendJson(res, 400, { error: 'Invalid room code' })
-    const record = rooms.get(code)
+    let record
+    try {
+      record = await store.getMetadata(code)
+    } catch {
+      return sendJson(res, 502, { error: 'Failed to read published room' })
+    }
     if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
     const body = req.body
@@ -483,20 +793,26 @@ export function createPublishedRoomsHandler({
     }
 
     sendJson(res, 200, { ok: true, room: toPublicSummary(record, currentTime) })
-  })
+  }))
 
   // PUT /published-rooms/:code/map — persist map updates from owner or active host
-  router.put('/:code/map', (req, res) => {
+  router.put('/:code/map', asyncRoute(async (req, res) => {
     const currentTime = now()
     const code = normalizeCode(req.params.code)
     if (!code) return sendJson(res, 400, { error: 'Invalid room code' })
-    const record = rooms.get(code)
-    if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
     const body = req.body
     if (!body || typeof body !== 'object' || !body.mapData || typeof body.mapData !== 'object' || Array.isArray(body.mapData)) {
       return sendJson(res, 400, { error: 'Valid mapData object is required' })
     }
+
+    let record
+    try {
+      record = await store.getMetadata(code)
+    } catch {
+      return sendJson(res, 502, { error: 'Failed to read published room' })
+    }
+    if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
     const expectedRevision = Number.isInteger(body.expectedRevision) ? body.expectedRevision : null
     const mapHash = hashMapData(body.mapData)
@@ -535,22 +851,30 @@ export function createPublishedRoomsHandler({
     }
 
     try {
-      saveMapFile(code, body.mapData)
-      rooms.set(code, nextRecord)
-      saveIndex()
+      const result = await store.updateRoomMap(code, nextRecord, body.mapData, expectedRevision)
+      if (!result.ok) {
+        if (result.notFound) return sendJson(res, 404, { error: 'Published room not found' })
+        return sendJson(res, 409, { error: 'Revision mismatch', currentRevision: result.currentRevision })
+      }
     } catch {
       return sendJson(res, 500, { error: 'Failed to save map update' })
     }
 
     sendJson(res, 200, { room: toPublicSummary(nextRecord, currentTime) })
-  })
+  }))
 
   // DELETE /published-rooms/:code — unpublish (owner only)
-  router.delete('/:code', (req, res) => {
+  router.delete('/:code', asyncRoute(async (req, res) => {
     const currentTime = now()
     const code = normalizeCode(req.params.code)
     if (!code) return sendJson(res, 400, { error: 'Invalid room code' })
-    const record = rooms.get(code)
+
+    let record
+    try {
+      record = await store.getMetadata(code)
+    } catch {
+      return sendJson(res, 502, { error: 'Failed to read published room' })
+    }
     if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
     const body = req.body
@@ -564,17 +888,15 @@ export function createPublishedRoomsHandler({
       return sendJson(res, 403, { error: 'Only the room owner can unpublish this room' })
     }
 
-    rooms.delete(code)
     sessions.delete(code)
-    deleteMapFile(code)
     try {
-      saveIndex()
+      await store.deleteRoom(code)
     } catch {
       return sendJson(res, 500, { error: 'Failed to update published rooms index' })
     }
 
     sendJson(res, 200, { ok: true, code })
-  })
+  }))
 
   return router
 }
