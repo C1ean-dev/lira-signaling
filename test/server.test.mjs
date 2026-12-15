@@ -2,14 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import WebSocket from 'ws'
 
 test('serves room discovery and existing PeerJS signaling on the same port', { timeout: 20000 }, async t => {
+  const publishedRoomsDir = mkdtempSync(join(tmpdir(), 'lira-server-rooms-'))
+  t.after(() => rmSync(publishedRoomsDir, { recursive: true, force: true }))
   const child = spawn(process.execPath, ['server.js'], {
     cwd: new URL('../', import.meta.url),
     env: {
       ...process.env,
       LIRA_UPDATE_CACHE_DISABLED: '1',
+      LIRA_PUBLISHED_ROOMS_DIR: publishedRoomsDir,
       CLOUDFLARE_TURN_KEY_ID: '',
       CLOUDFLARE_TURN_API_TOKEN: '',
       METERED_APP_NAME: '',
@@ -83,6 +89,11 @@ test('serves room discovery and existing PeerJS signaling on the same port', { t
   const accountToken = await fetch(`http://127.0.0.1:${port}/account/auth/v1/token`, { method: 'POST' })
   assert.equal(accountToken.status, 503)
   assert.equal(accountToken.headers.get('cache-control'), 'no-store')
+  const publishedRooms = await fetch(`http://127.0.0.1:${port}/published-rooms`)
+  assert.equal(publishedRooms.status, 200)
+  assert.deepEqual(await publishedRooms.json(), { rooms: [] })
+  const publishedPreflight = await fetch(`http://127.0.0.1:${port}/published-rooms`, { method: 'OPTIONS' })
+  assert.equal(publishedPreflight.status, 204)
   const response = once(discovery.socket, 'message')
   discovery.socket.send(JSON.stringify({ type: 'ANNOUNCE_ROOM', roomInfo: {
     id: 'test', code: 'TEST', name: 'Public room', hostId: 'test-peer', hostName: 'Ana', playerCount: 1, maxPlayers: 12, color: '#fff',

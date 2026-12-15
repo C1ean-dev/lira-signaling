@@ -13,6 +13,7 @@ import { createJoinPageRouter } from './joinPage.js'
 import { createLiraUpdates } from './liraUpdates.mjs'
 import { publicBaseUrl } from './publicHost.mjs'
 import { createAccountProxyHandler } from './accountProxy.mjs'
+import { createPublishedRoomsHandler, PUBLISHED_ROOMS_PATH } from './publishedRooms.mjs'
 
 const port = process.env.PORT || 9000
 
@@ -28,6 +29,7 @@ const meteredTurn = createMeteredTurnCredentialsHandler()
 app.all('/turn/credentials', createTurnCredentialsHandler())
 app.all('/turn/metered-credentials', meteredTurn)
 app.use('/account', createAccountProxyHandler())
+app.use(PUBLISHED_ROOMS_PATH, createPublishedRoomsHandler())
 app.all('/report-issue', express.json({ limit: '10mb' }), createIssueReporterHandler())
 app.all('/report-issue/lira-clean', express.json({ limit: '10mb' }), createIssueReporterHandler({
   targetRepository: 'C1ean-dev/lira-clean',

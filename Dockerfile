@@ -39,11 +39,11 @@ ENV NODE_ENV=production
 ENV PORT=9000
 
 COPY --from=deps /app/node_modules ./node_modules
-COPY package.json server.js publicHost.mjs joinPage.js publicRooms.js turnCredentials.js accountProxy.mjs issueReporter.js reportAttachments.mjs liraUpdates.mjs nativeUpdates.mjs p2pCatalog.mjs p2pRelay.mjs ./
+COPY package.json server.js publicHost.mjs joinPage.js publicRooms.js publishedRooms.mjs turnCredentials.js accountProxy.mjs issueReporter.js reportAttachments.mjs liraUpdates.mjs nativeUpdates.mjs p2pCatalog.mjs p2pRelay.mjs ./
 COPY join-page ./join-page
 COPY --from=relay-builder /out/ /usr/local/bin/
 
-RUN mkdir -p /app/.lira-p2p && chown -R node:node /app
+RUN mkdir -p /app/.lira-p2p /app/.lira-rooms && chown -R node:node /app
 USER node
 
 EXPOSE 9000
