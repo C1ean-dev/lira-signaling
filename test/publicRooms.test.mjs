@@ -236,3 +236,16 @@ test('closed rooms and malformed short codes do not resolve', t => {
     assert.equal(hub.resolveShortCode(bad), null)
   }
 })
+
+test('forwards a bounded space picture and its separate signature in live discovery', t => {
+  const { connect } = fixture(t)
+  const host = connect()
+  const viewer = connect()
+  const picture = 'data:image/webp;base64,' + 'a'.repeat(20000)
+  const signature = { publicKey: 'publicKey', value: 'value', pictureValue: 'a'.repeat(86) }
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: { ...room, picture }, timestamp: 100000, signature })
+  assert.equal(viewer.messages.at(-1).roomInfo.picture, picture)
+  assert.equal(viewer.messages.at(-1).signature.pictureValue, signature.pictureValue)
+  host.receive({ type: 'ANNOUNCE_ROOM', roomInfo: { ...room, picture: 'data:image/svg+xml;base64,YWJj' }, timestamp: 100000, signature })
+  assert.equal(viewer.messages.at(-1).roomInfo.picture, picture)
+})
