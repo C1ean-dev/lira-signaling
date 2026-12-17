@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-const MAX_MESSAGE_BYTES = 16 * 1024
+export const MAX_ROOM_MESSAGE_BYTES = 80 * 1024
 const ROOM_TTL_MS = 20000
 
 // Short public-room links (/r/<code>) are derived deterministically from the
@@ -38,6 +38,11 @@ function metadata(input, now) {
     if (typeof value !== 'string' || value.length > limit) return null
     result[key] = value
   }
+  if (input.picture !== undefined) {
+    if (input.picture !== null && (typeof input.picture !== 'string' || input.picture.length > 64 * 1024 ||
+      !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(input.picture))) return null
+    result.picture = input.picture
+  }
   for (const key of ['playerCount', 'maxPlayers']) {
     if (!Number.isInteger(input[key]) || input[key] < 0 || input[key] > 10000) return null
     result[key] = input[key]
@@ -67,11 +72,12 @@ function metadata(input, now) {
 function signature(input) {
   if (input === undefined) return undefined
   if (!input || typeof input !== 'object') return null
-  const { publicKey, value, avatarHash } = input
+  const { publicKey, value, avatarHash, pictureValue } = input
   if (typeof publicKey !== 'string' || !publicKey || publicKey.length > 512) return null
   if (typeof value !== 'string' || !value || value.length > 512) return null
   if (avatarHash !== undefined && (typeof avatarHash !== 'string' || !avatarHash || avatarHash.length > 128)) return null
-  return { publicKey, value, ...(avatarHash !== undefined ? { avatarHash } : {}) }
+  if (pictureValue !== undefined && (typeof pictureValue !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(pictureValue))) return null
+  return { publicKey, value, ...(avatarHash !== undefined ? { avatarHash } : {}), ...(pictureValue !== undefined ? { pictureValue } : {}) }
 }
 
 export function createPublicRoomsHub(wss, { now = Date.now, pruneIntervalMs = 5000 } = {}) {
@@ -95,7 +101,7 @@ export function createPublicRoomsHub(wss, { now = Date.now, pruneIntervalMs = 50
     socket.on('error', () => {})
     socket.on('message', data => {
       try {
-        if (Buffer.byteLength(data) > MAX_MESSAGE_BYTES) return
+        if (Buffer.byteLength(data) > MAX_ROOM_MESSAGE_BYTES) return
         const message = JSON.parse(String(data))
         if (!message || typeof message !== 'object') return
         prune()

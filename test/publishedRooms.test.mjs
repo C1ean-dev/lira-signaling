@@ -64,18 +64,18 @@ async function startFixture(t, { dir, now } = {}) {
   }
 }
 
-async function signPublish(identity, { code, name, description = '', color = '#4c6ef5', maxPlayers = 25, mapData, timestamp }) {
+async function signPublish(identity, { code, name, description = '', color = '#4c6ef5', maxPlayers = 25, mapData, timestamp, picture }) {
   const mapHash = hashMap(mapData)
   const signature = await identity.sign([
-    'lira:published-room:v1', 'publish', code, timestamp, mapHash, name, description, color, maxPlayers,
+    'lira:published-room:v1', 'publish', code, timestamp, mapHash, name, description, color, maxPlayers, ...(picture !== undefined ? [picture] : []),
   ])
   return { publicKey: identity.publicKey, timestamp, signature }
 }
 
-async function signMapUpdate(identity, { code, mapData, expectedRevision = null, timestamp }) {
+async function signMapUpdate(identity, { code, mapData, expectedRevision = null, timestamp, picture }) {
   const mapHash = hashMap(mapData)
   const signature = await identity.sign([
-    'lira:published-room:v1', 'update-map', code, timestamp, mapHash, expectedRevision,
+    'lira:published-room:v1', 'update-map', code, timestamp, mapHash, expectedRevision, ...(picture !== undefined ? [picture] : []),
   ])
   return { publicKey: identity.publicKey, timestamp, signature }
 }
@@ -669,4 +669,35 @@ test('sends Authorization Bearer for legacy JWT service_role keys and ignores pu
     },
   })
   assert.equal(fallbackHandler.storageBackend, 'disk')
+})
+
+test('publishes, persists, updates and removes room photos through signed requests', async t => {
+  const mock = createMockSupabaseFetch()
+  const first = await startSupabaseFixture(t, { mockSupabase: mock })
+  const owner = await createIdentity()
+  const code = 'PHOTO-01'
+  const picture = 'data:image/png;base64,YWJj'
+  const replacement = 'data:image/webp;base64,ZGVm'
+  const post = async (photo, signedPhoto = photo) => fetch(first.baseUrl, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code, name: 'Foto', mapData: sampleMap, picture: photo,
+      auth: await signPublish(owner, { code, name: 'Foto', mapData: sampleMap, timestamp: first.now(), picture: signedPhoto }) }),
+  })
+  assert.equal((await post('data:image/svg+xml;base64,YWJj')).status, 400)
+  assert.equal((await post(replacement, picture)).status, 401)
+  assert.equal((await post(picture)).status, 201)
+  assert.equal(mock.rows.get(code).picture, picture)
+  const second = await startSupabaseFixture(t, { mockSupabase: mock })
+  assert.equal((await (await fetch(second.baseUrl)).json()).rooms[0].picture, picture)
+  const update = async (photo, signedPhoto = photo) => fetch(second.baseUrl + '/' + code + '/map', {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mapData: sampleMap, ...(photo !== undefined ? { picture: photo } : {}),
+      auth: await signMapUpdate(owner, { code, mapData: sampleMap, timestamp: second.now(), picture: signedPhoto }) }),
+  })
+  assert.equal((await update(replacement, picture)).status, 401)
+  assert.equal((await update(replacement)).status, 200)
+  assert.equal((await update(undefined)).status, 200) // old clients preserve the photo
+  assert.equal((await (await fetch(second.baseUrl)).json()).rooms[0].picture, replacement)
+  assert.equal((await update(null)).status, 200)
+  assert.equal((await (await fetch(second.baseUrl)).json()).rooms[0].picture, null)
 })

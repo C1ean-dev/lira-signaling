@@ -27,6 +27,7 @@ const METADATA_COLUMNS = [
   'name',
   'description',
   'color',
+  'picture',
   'max_players',
   'zones_count',
   'furniture_count',
@@ -64,6 +65,21 @@ function sanitizeString(value, maxLen, fallback = '') {
   if (typeof value !== 'string') return fallback
   const trimmed = value.trim()
   return trimmed ? trimmed.slice(0, maxLen) : fallback
+}
+
+// Photos are small raster-only data URLs. SQL NULL means an older, unset photo;
+// an empty string records an explicit removal without resurrecting a local copy.
+function validPicture(value) {
+  return value === null || (typeof value === 'string' && value.length <= 64 * 1024 &&
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value))
+}
+
+function pictureFromRow(value) {
+  return value === '' ? null : typeof value === 'string' && validPicture(value) ? value : undefined
+}
+
+function pictureToRow(value) {
+  return value === null ? '' : value ?? null
 }
 
 function sanitizeChannels(raw) {
@@ -170,6 +186,7 @@ function rowToRecord(row) {
     name: row.name,
     description: typeof row.description === 'string' ? row.description : '',
     color: typeof row.color === 'string' ? row.color : '#4c6ef5',
+    picture: pictureFromRow(row.picture),
     maxPlayers: Number.isFinite(Number(row.max_players)) ? Number(row.max_players) : 25,
     zonesCount: Number.isFinite(Number(row.zones_count)) ? Number(row.zones_count) : 0,
     furnitureCount: Number.isFinite(Number(row.furniture_count)) ? Number(row.furniture_count) : 0,
@@ -191,6 +208,7 @@ function recordToRow(record, mapData) {
     name: record.name,
     description: record.description || '',
     color: record.color || '#4c6ef5',
+    picture: pictureToRow(record.picture),
     max_players: record.maxPlayers || 25,
     zones_count: record.zonesCount ?? 0,
     furniture_count: record.furnitureCount ?? 0,
@@ -393,6 +411,7 @@ function createSupabasePublishedRoomsStore({
           name: nextRecord.name,
           description: nextRecord.description || '',
           color: nextRecord.color || '#4c6ef5',
+          ...(nextRecord.picture !== undefined ? { picture: pictureToRow(nextRecord.picture) } : {}),
           zones_count: nextRecord.zonesCount ?? 0,
           furniture_count: nextRecord.furnitureCount ?? 0,
           ...(nextRecord.channels !== undefined ? { channels: nextRecord.channels } : {}),
@@ -470,6 +489,7 @@ export function createPublishedRoomsHandler({
       name: record.name,
       description: record.description || '',
       color: record.color || '#4c6ef5',
+      ...(record.picture !== undefined ? { picture: record.picture } : {}),
       maxPlayers: record.maxPlayers || 25,
       zonesCount: record.zonesCount ?? 0,
       furnitureCount: record.furnitureCount ?? 0,
@@ -588,6 +608,7 @@ export function createPublishedRoomsHandler({
 
     const description = sanitizeString(body.description, 512, '')
     const color = sanitizeString(body.color, 64, '#4c6ef5')
+    if (body.picture !== undefined && !validPicture(body.picture)) return sendJson(res, 400, { error: 'Invalid room picture' })
     const maxPlayers = Number.isInteger(body.maxPlayers) && body.maxPlayers >= 1 && body.maxPlayers <= 1000
       ? body.maxPlayers
       : 25
@@ -599,7 +620,7 @@ export function createPublishedRoomsHandler({
     const mapHash = hashMapData(body.mapData)
     const verified = verifyP256Auth(
       body.auth,
-      ['lira:published-room:v1', 'publish', code, body.auth?.timestamp, mapHash, name, description, color, maxPlayers],
+      ['lira:published-room:v1', 'publish', code, body.auth?.timestamp, mapHash, name, description, color, maxPlayers, ...(body.picture !== undefined ? [body.picture] : [])],
       currentTime,
     )
     if (!verified) return sendJson(res, 401, { error: 'Invalid signature' })
@@ -637,6 +658,7 @@ export function createPublishedRoomsHandler({
       name,
       description,
       color,
+      picture: body.picture !== undefined ? body.picture : existing?.picture,
       maxPlayers,
       zonesCount,
       furnitureCount,
@@ -814,11 +836,12 @@ export function createPublishedRoomsHandler({
     }
     if (!record) return sendJson(res, 404, { error: 'Published room not found' })
 
+    if (body.picture !== undefined && !validPicture(body.picture)) return sendJson(res, 400, { error: 'Invalid room picture' })
     const expectedRevision = Number.isInteger(body.expectedRevision) ? body.expectedRevision : null
     const mapHash = hashMapData(body.mapData)
     const verified = verifyP256Auth(
       body.auth,
-      ['lira:published-room:v1', 'update-map', code, body.auth?.timestamp, mapHash, expectedRevision],
+      ['lira:published-room:v1', 'update-map', code, body.auth?.timestamp, mapHash, expectedRevision, ...(body.picture !== undefined ? [body.picture] : [])],
       currentTime,
     )
     if (!verified) return sendJson(res, 401, { error: 'Invalid signature' })
@@ -842,6 +865,7 @@ export function createPublishedRoomsHandler({
       name: sanitizeString(body.name, 160, record.name),
       description: typeof body.description === 'string' ? sanitizeString(body.description, 512, '') : record.description,
       color: sanitizeString(body.color, 64, record.color),
+      picture: body.picture !== undefined ? body.picture : record.picture,
       zonesCount,
       furnitureCount,
       ...(channels !== undefined ? { channels } : {}),
