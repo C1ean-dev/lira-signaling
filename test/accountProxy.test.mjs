@@ -315,3 +315,56 @@ test('forwards pokemon market routes with jwt and small body limit, blocks the r
   assert.equal(tooLarge.status, 413)
   assert.equal(calls.length, 5)
 })
+
+test('MFA routes are narrowly allowlisted, authenticated, rate limited and non-cacheable', async t => {
+  const calls = []
+  const srv = await startProxyServer({
+    env: validEnv,
+    fetch: async (url, init) => {
+      calls.push({ url, init })
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  t.after(() => srv.close())
+  const factor = '12345678-1234-4123-8123-123456789abc'
+  const base = '/account/auth/v1/factors'
+  const auth = { authorization: 'Bearer aaa.bbb.ccc', 'content-type': 'application/json' }
+  const validRoutes = [
+    ['POST', base],
+    ['POST', base + '/' + factor + '/challenge'],
+    ['POST', base + '/' + factor + '/verify'],
+    ['DELETE', base + '/' + factor],
+    ['POST', '/account/rest/v1/rpc/lira_account_mfa_allowed'],
+  ]
+  for (const [method, path] of validRoutes) {
+    const unauth = await fetch(srv.baseUrl + path, { method })
+    assert.equal(unauth.status, 401)
+    const res = await fetch(srv.baseUrl + path, { method, headers: auth, ...(method === 'POST' ? { body: '{}' } : {}) })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+  }
+  assert.equal(calls.length, validRoutes.length)
+  for (const [index, [method, path]] of validRoutes.entries()) {
+    assert.equal(calls[index].url, 'https://proj.supabase.co' + path.slice('/account'.length))
+    assert.equal(calls[index].init.method, method)
+    assert.equal(calls[index].init.headers.authorization, auth.authorization)
+    assert.equal(calls[index].init.headers.apikey, validEnv.SUPABASE_PUBLISHABLE_KEY)
+  }
+  for (const [method, path, status] of [
+    ['GET', base, 405],
+    ['POST', base + '/' + factor, 405],
+    ['DELETE', base + '/' + factor + '/verify', 405],
+    ['POST', base + '/not-a-uuid/challenge', 404],
+    ['POST', base + '/' + factor + '/unknown', 404],
+    ['GET', '/account/rest/v1/rpc/lira_account_mfa_allowed', 405],
+  ]) {
+    const res = await fetch(srv.baseUrl + path, { method, headers: auth })
+    assert.equal(res.status, status, method + ' ' + path)
+  }
+  assert.equal(calls.length, validRoutes.length)
+  const preflight = await fetch(srv.baseUrl + base + '/' + factor, { method: 'OPTIONS' })
+  assert.match(preflight.headers.get('access-control-allow-methods'), /DELETE/)
+  const oversized = await fetch(srv.baseUrl + base, { method: 'POST', headers: auth, body: 'x'.repeat(33 * 1024) })
+  assert.equal(oversized.status, 413)
+  assert.equal(calls.length, validRoutes.length)
+})
