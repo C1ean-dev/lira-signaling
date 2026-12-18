@@ -17,3 +17,25 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: bash -n scripts/build-relay.sh
+
+  account-mfa-sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: lira_mfa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test account MFA policies and RPCs
+        env:
+          PGPASSWORD: test
+        run: psql -h localhost -U postgres -d lira_mfa_test -f supabase/tests/account_mfa.test.sql

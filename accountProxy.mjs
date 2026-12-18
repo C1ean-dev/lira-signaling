@@ -14,7 +14,9 @@ const ROUTES = new Map([
   ['/auth/v1/recover', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: false }],
   ['/auth/v1/verify', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: false }],
   ['/auth/v1/user', { methods: ['GET', 'PUT'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: true }],
+  ['/auth/v1/factors', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: true }],
   ['/auth/v1/logout', { methods: ['POST'], bucket: 'auth', maxBodyBytes: AUTH_BODY_LIMIT, requireJwt: true }],
+  ['/rest/v1/rpc/lira_account_mfa_allowed', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
   ['/rest/v1/lira_account_items', { methods: ['GET'], bucket: 'rest', maxBodyBytes: 0, requireJwt: true }],
   ['/rest/v1/rpc/lira_write_account_item', { methods: ['POST'], bucket: 'rest', maxBodyBytes: RPC_BODY_LIMIT, requireJwt: true }],
   // Mercado de cartas Pokémon: leitura da vitrine e RPCs de
@@ -26,6 +28,17 @@ const ROUTES = new Map([
   ['/rest/v1/rpc/lira_market_buy', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
   ['/rest/v1/rpc/lira_market_claim_expired', { methods: ['POST'], bucket: 'rest', maxBodyBytes: MARKET_RPC_BODY_LIMIT, requireJwt: true }],
 ])
+
+// Only exact Supabase factor UUID routes are allowed; never proxy arbitrary Auth paths.
+const FACTOR_PATH = /^\/auth\/v1\/factors\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/(challenge|verify))?$/i
+
+function findRoute(pathname) {
+  const fixed = ROUTES.get(pathname)
+  if (fixed) return fixed
+  const factor = FACTOR_PATH.exec(pathname)
+  if (!factor) return undefined
+  return { methods: factor[1] ? ['POST'] : ['DELETE'], bucket: 'auth', maxBodyBytes: factor[1] ? AUTH_BODY_LIMIT : 0, requireJwt: true }
+}
 
 const FORWARDED_REQUEST_HEADERS = [
   'accept',
@@ -68,7 +81,7 @@ function parseRawRequestTarget(rawUrl) {
 function setCorsHeaders(res) {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
   res.setHeader(
     'Access-Control-Allow-Headers',
     'authorization, apikey, content-type, accept, prefer, range, range-unit, accept-profile, content-profile, x-client-info, x-supabase-api-version',
@@ -144,7 +157,7 @@ export function createAccountProxyHandler({ env = process.env, fetch: fetcher = 
       return
     }
 
-    const route = ROUTES.get(target.pathname)
+    const route = findRoute(target.pathname)
     if (!route) {
       sendJson(res, 404, { error: 'Not found' })
       return

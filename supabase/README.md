@@ -40,3 +40,26 @@ Ordem de go-live do mercado:
    deployado no code.run).
 3. Merge do Lira #375 + release — só esse passo libera a vitrine do dia;
    os anúncios entre usuários precisam dos três.
+
+
+## Autenticação em duas etapas (2FA) opcional
+
+`supabase/migrations/20261218120000_account_mfa.sql` exige o segundo fator somente de contas com fator MFA verificado.
+Protege a leitura e escrita dos itens da conta e as RPCs do mercado, inclusive
+se chamadas diretamente sem o cliente. A RPC `lira_account_mfa_allowed`
+permite ao cliente verificar se a migração está instalada antes de habilitar 2FA.
+Não reaplique migrations antigas fora da ordem: elas redefinem as RPCs.
+
+Ordem de implantação (não requer MFA de contas que não aderiram):
+
+1. Testar com Supabase descartável. Aplicar a migration no projeto.
+2. No Supabase Auth, habilitar TOTP Enrollment e Verification. Não habilitar
+   fatores incompatíveis com o cliente (telefone/WebAuthn).
+3. Atualizar lira-signaling com as rotas restritas de fatores e a RPC de verificação.
+4. Publicar o Lira com a tela de 2FA. Testar login sem 2FA, ativação, logout,
+   login com código inválido e válido, cancelamento e desativação.
+   Contas com MFA não conseguirão sincronizar através de clientes antigos
+   que não implementam a segunda etapa. A perda do autenticador exige um
+   procedimento de recuperação de conta seguro, separado do reset de senha.
+
+O teste SQL isolado é `supabase/tests/account_mfa.test.sql` (não executar em produção).
