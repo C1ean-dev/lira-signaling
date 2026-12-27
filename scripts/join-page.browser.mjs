@@ -29,7 +29,7 @@ test('HTTPS invitations open the bridge, preserve the app link and offer install
     'export function launchNativeInvite(link){(window.attemptedNativeLinks ??= []).push(link)}' }))
   page.on('request', request => requests.push(request.url()))
   page.on('pageerror', error => errors.push(error.message))
-  const invite = 'LIRA-ALL:' + Buffer.from(JSON.stringify({ version: 1, room: 'ROOM', signaling: 'render', direct: {
+  const invite = 'LIRA-ALL:' + Buffer.from(JSON.stringify({ version: 1, room: 'ROOM', signaling: 'public', direct: {
     version: 1, kind: 'offer', session: 'browser-session', room: 'ROOM', host: 'lira-ROOM-host',
     guest: 'lira-ROOM-peer-Guest', expiresAt: Date.now() + 600000, description: { type: 'offer', sdp: 'v=0\r\na=MixedCASE+/-_\r\n' },
   } })).toString('base64url')
@@ -60,7 +60,7 @@ test('HTTPS invitations open the bridge, preserve the app link and offer install
     assert.ok(await open.isVisible())
     await page.screenshot({ path: path.join(screenshots, `${width}.png`), fullPage: true })
   }
-  const longInvite = 'LIRA-ALL:' + Buffer.from(JSON.stringify({ version: 1, room: 'ROOM', signaling: 'render', direct: {
+  const longInvite = 'LIRA-ALL:' + Buffer.from(JSON.stringify({ version: 1, room: 'ROOM', signaling: 'public', direct: {
     version: 1, kind: 'offer', room: 'ROOM', session: 'long-session', host: 'lira-ROOM-host', guest: 'lira-ROOM-peer-Guest',
     expiresAt: Date.now() + 600000, description: { type: 'offer', sdp: 'v=0\r\n' + 'a=candidate:MixedCASE 192.168.1.20\r\n'.repeat(60) },
   } })).toString('base64url')

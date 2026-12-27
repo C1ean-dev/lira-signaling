@@ -1,5 +1,6 @@
 import express from 'express'
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { ExpressPeerServer } from 'peer'
 import { WebSocketServer } from 'ws'
 import { createPublicRoomsHub, createRoomShortLinkHandler, MAX_ROOM_MESSAGE_BYTES } from './publicRooms.js'
@@ -21,6 +22,19 @@ const app = express()
 // The hosting platform terminates TLS and supplies the client address through one proxy.
 app.set('trust proxy', 1)
 app.use('/join', createJoinPageRouter())
+
+const cardPage = fileURLToPath(new URL('./join-page/a8c7fefbb3d8364bbb832b4c.html', import.meta.url))
+app.get('/a8c7fefbb3d8364bbb832b4c', (_req, res) => {
+  res.set({
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'",
+  })
+  res.sendFile(cardPage)
+})
+
 const liraUpdates = createLiraUpdates()
 app.use('/updates/lira', liraUpdates.router)
 app.all(CATALOG_PATH, express.json({limit:'128kb'}), createP2PCatalog())

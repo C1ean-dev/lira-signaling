@@ -40,7 +40,7 @@ test('the isolated HTTPS bridge serves its page and assets without adding state 
 
 test('the bridge preserves a complete invitation with all its case-sensitive routes', async () => {
   const now = Date.now()
-  const invite = encode('LIRA-ALL:', { version: 1, room: 'ROOM', signaling: 'render',
+  const invite = encode('LIRA-ALL:', { version: 1, room: 'ROOM', signaling: 'public',
     ipv6: { addresses: ['[2001:db8::20]'], port: 9000 }, direct: offer(now) })
   assert.equal(readInvitation(fragment(invite), now), invite)
   assert.equal(new URL(await nativeInviteLink(invite)).searchParams.get('invite'), invite)

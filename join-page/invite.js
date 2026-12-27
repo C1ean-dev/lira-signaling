@@ -48,7 +48,7 @@ export function readInvitation(hash, now = Date.now()) {
     }
     if (!validHost || !Number.isInteger(data.port) || data.port < 1 || data.port > 65535) throw invalid()
   } else {
-    if (data.version !== 1 || (data.signaling !== undefined && !['render', 'public'].includes(data.signaling))) throw invalid()
+    if (data.version !== 1 || (data.signaling !== undefined && data.signaling !== 'public')) throw invalid()
     if (data.ipv6 !== undefined && (!Array.isArray(data.ipv6?.addresses) || !data.ipv6.addresses.length
       || data.ipv6.addresses.length > 4 || !data.ipv6.addresses.every(host => {
         if (typeof host !== 'string' || !/^\[[23][a-f0-9]{3}:/i.test(host)) return false
